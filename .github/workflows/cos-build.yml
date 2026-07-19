@@ -1,0 +1,46 @@
+name: COS Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+  pull_request:
+
+permissions:
+  contents: write
+
+jobs:
+
+  build:
+    name: Build COS-Cybersecurity + COS-QVM
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+
+      - name: Build COS-Cybersecurity
+        run: |
+          cd COS-Cybersecurity
+          go build ./...
+
+      - name: Build COS-QVM
+        run: |
+          cd COS-QVM
+          go build ./...
+
+      - name: Package COS Release
+        run: |
+          mkdir -p dist
+          cp -r COS-Cybersecurity/bin dist/ || true
+          cp -r COS-QVM/bin dist/ || true
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: cos-build
+          path: dist/
