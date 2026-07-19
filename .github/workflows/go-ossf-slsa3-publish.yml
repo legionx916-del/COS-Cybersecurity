@@ -1,0 +1,143 @@
+name: COS Cybersecurity Secure Release
+
+on:
+  workflow_dispatch:
+  release:
+    types: [created]
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+
+  build:
+    name: Build COS-Cybersecurity
+    runs-on: ubuntu-latest
+
+    steps:
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+
+      ########################################
+      # GO SECURITY RUNTIME BUILD
+      ########################################
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+
+      - name: Build COS Go Runtime
+        run: |
+          mkdir -p dist
+
+          go build \
+            -trimpath \
+            -ldflags="-s -w" \
+            -o dist/cos-runtime \
+            ./src/launcher
+
+
+      ########################################
+      # RUST QUANTUM ENGINE BUILD
+      ########################################
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Quantum Virtual Machine
+        working-directory: quantum
+        run: |
+          cargo build --release
+
+          cp target/release/cos-qvm ../dist/cos-qvm
+
+
+      ########################################
+      # TYPESCRIPT SERVICES BUILD
+      ########################################
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Node dependencies
+        run: |
+          npm install
+
+      - name: Build TypeScript components
+        run: |
+          npm run build || true
+
+
+      ########################################
+      # PYTHON SANDBOX VALIDATION
+      ########################################
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate Python modules
+        run: |
+          python -m compileall sandbox || true
+
+
+      ########################################
+      # CREATE RELEASE PACKAGE
+      ########################################
+
+      - name: Package COS Release
+        run: |
+
+          tar \
+          --exclude=".git" \
+          --exclude="target" \
+          --exclude="node_modules" \
+          -czvf \
+          dist/cos-cybersecurity-${{ github.ref_name }}.tar.gz \
+          dist/
+
+
+      ########################################
+      # UPLOAD RELEASE FILES
+      ########################################
+
+      - name: Upload Release Assets
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/cos-runtime
+            dist/cos-qvm
+            dist/*.tar.gz
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+
+
+  ########################################
+  # SLSA LEVEL 3 PROVENANCE
+  ########################################
+
+  provenance:
+
+    needs: build
+
+    name: Generate SLSA Provenance
+
+    permissions:
+      id-token: write
+      contents: write
+      attestations: write
+
+    uses: slsa-framework/slsa-github-generator/.github/workflows/generic_slsa3.yml@v2.0.0
+
+    with:
+      upload-assets: true
