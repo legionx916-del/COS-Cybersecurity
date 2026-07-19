@@ -1,0 +1,10 @@
+{
+  "plane": "shadow",
+  "runtime": "python3",
+  "entrypoint": "supervisor.py",
+  "permissions": {
+    "network": "none",
+    "filesystem": "read-only",
+    "ipc": "allowed"
+  }
+}

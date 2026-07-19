@@ -1,0 +1,2 @@
+cargo:rerun-if-changed=/root/COS-Cybersecurity/quantum/cos-ir/../VERSION
+cargo:rustc-env=COS_VERSION=0.4.0

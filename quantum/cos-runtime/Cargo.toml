@@ -1,0 +1,8 @@
+[package]
+name = "cos-runtime"
+version = "0.4.0"
+edition = "2021"
+
+[dependencies]
+serde = { workspace = true }
+num_cpus = "1.16"

@@ -1,0 +1,30 @@
+version = "0.4.0"
+
+components = [
+ "cos-ir",
+ "cos-statevector",
+ "cos-policy",
+ "cos-runtime",
+ "cos-estimator",
+ "cos-inventory",
+ "cos-cli"
+]
+
+features = [
+ "offline-execution",
+ "deterministic-sampling",
+ "pqc-risk-scoring",
+ "pqc-asset-inventory",
+ "data-protection-window-estimation"
+]
+
+rust_edition = "2021"
+
+[build]
+release_features = []
+test_features = [
+    "test-utils"
+]
+
+[testing]
+note = "Integration tests containing mock statevector injections require the 'test-utils' feature to compile."
