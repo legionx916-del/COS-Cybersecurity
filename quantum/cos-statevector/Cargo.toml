@@ -1,0 +1,13 @@
+[package]
+name = "cos-statevector"
+version = "0.4.0"
+edition = "2021"
+
+[features]
+default = []
+test-utils = []
+
+[dependencies]
+cos-ir = { path = "../cos-ir" }
+num-complex = { workspace = true }
+serde = { workspace = true }

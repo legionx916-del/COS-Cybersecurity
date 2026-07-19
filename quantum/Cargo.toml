@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = [
+    "cos-ir",
+    "cos-statevector",
+    "cos-policy",
+    "cos-runtime",
+    "cos-estimator",
+    "cos-inventory",
+    "cos-cli"
+]
+
+[workspace.dependencies]
+serde = { version = "=1.0.210", features = ["derive"] }
+serde_json = { version = "=1.0.128" }
+num-complex = { version = "=0.4.6" }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

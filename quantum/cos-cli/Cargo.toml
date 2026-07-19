@@ -1,0 +1,17 @@
+[package]
+name = "cos-cli"
+version = "0.4.0"
+edition = "2021"
+
+[[bin]]
+name = "cos-qvm"
+path = "src/main.rs"
+
+[dependencies]
+cos-ir = { path = "../cos-ir" }
+cos-statevector = { path = "../cos-statevector" }
+cos-runtime = { path = "../cos-runtime" }
+cos-policy = { path = "../cos-policy" }
+cos-estimator = { path = "../cos-estimator" }
+cos-inventory = { path = "../cos-inventory" }
+serde_json = { workspace = true }
