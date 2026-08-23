@@ -1,0 +1,8 @@
+*.exe
+*.dll
+*.so
+*.dylib
+vendor/
+.env
+__pycache__/
+*.pyc
