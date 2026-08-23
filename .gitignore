@@ -6,3 +6,6 @@ vendor/
 .env
 __pycache__/
 *.pyc
+
+# No Python — real COS is Go
+*.py
