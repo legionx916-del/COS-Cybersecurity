@@ -14,6 +14,7 @@ import (
 	avatarruntime "COS-Cybersecurity/runtime/avatar"
 	"COS-Cybersecurity/runtime/identity"
 	"COS-Cybersecurity/runtime/partnership"
+	"COS-Cybersecurity/runtime/toolfabric"
 )
 
 type apiHarness struct {
@@ -57,6 +58,10 @@ func newAPIHarnessWithEngine(t *testing.T, engine *aiconnect.Engine) *apiHarness
 	if err != nil {
 		t.Fatalf("avatar registry: %v", err)
 	}
+	toolsRegistry, err := toolfabric.NewRegistry(filepath.Join(dir, "toolfabric"), key, toolfabric.Options{AllowPrivateHosts: true})
+	if err != nil {
+		t.Fatalf("tool fabric registry: %v", err)
+	}
 	srv := &server{
 		engine:          engine,
 		outreach:        defaultService,
@@ -64,6 +69,8 @@ func newAPIHarnessWithEngine(t *testing.T, engine *aiconnect.Engine) *apiHarness
 		assistantDir:    filepath.Join(dir, "assistant"),
 		avatar:          avatarRegistry,
 		avatarDir:       filepath.Join(dir, "avatar"),
+		tools:           toolsRegistry,
+		toolsDir:        filepath.Join(dir, "toolfabric"),
 		workspaces:      registry,
 		identity:        identityService,
 		token:           "test-connector-token-0001",

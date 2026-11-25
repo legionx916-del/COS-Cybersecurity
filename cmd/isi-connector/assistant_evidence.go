@@ -11,6 +11,7 @@ import (
 	"COS-Cybersecurity/runtime/identity"
 	"COS-Cybersecurity/runtime/intelligence"
 	"COS-Cybersecurity/runtime/partnership"
+	"COS-Cybersecurity/runtime/toolfabric"
 )
 
 // assistantReader turns one workspace's stored records into tool evidence. Every
@@ -65,6 +66,11 @@ func (r assistantReader) registry() *intelligence.Registry {
 			Name:        "models.health",
 			Description: "Which AI connections are ready, their states and configured models.",
 			Run:         r.models,
+		},
+		intelligence.Tool{
+			Name:        "integrations.status",
+			Description: "Connected integrations, their declared scopes, pending approvals and recent execution receipts.",
+			Run:         r.integrations,
 		},
 	)
 }
@@ -366,6 +372,61 @@ func (r assistantReader) negotiations(context.Context) (intelligence.Evidence, e
 			Kind:   "negotiation",
 			Title:  negotiation.Organization,
 			Detail: detail,
+		})
+	}
+	return evidence, nil
+}
+
+// integrations reports the fabric's state, never its secrets. The assistant can
+// describe a connector or a pending approval, but it cannot approve or execute.
+func (r assistantReader) integrations(context.Context) (intelligence.Evidence, error) {
+	evidence := intelligence.Evidence{Summary: "no tool fabric is configured"}
+	if r.server == nil || r.server.tools == nil {
+		return evidence, nil
+	}
+	service, err := r.server.tools.Service(r.workspace)
+	if err != nil {
+		return evidence, err
+	}
+	connectors, err := service.Connectors()
+	if err != nil {
+		return evidence, err
+	}
+	actions, err := service.Actions()
+	if err != nil {
+		return evidence, err
+	}
+	receipts, err := service.Receipts()
+	if err != nil {
+		return evidence, err
+	}
+	pending := 0
+	for _, action := range actions {
+		if action.Status == toolfabric.StatusPending || action.Status == toolfabric.StatusApproved {
+			pending++
+		}
+	}
+	evidence.Summary = fmt.Sprintf("%d connectors, %d awaiting approval, %d receipts", len(connectors), pending, len(receipts))
+	evidence.Facts = []intelligence.Fact{
+		{Label: "Connected integrations", Value: fmt.Sprintf("%d", len(connectors))},
+		{Label: "Actions awaiting approval", Value: fmt.Sprintf("%d", pending)},
+		{Label: "Execution receipts", Value: fmt.Sprintf("%d", len(receipts))},
+	}
+	for index, connector := range connectors {
+		if index >= 6 {
+			break
+		}
+		evidence.Items = append(evidence.Items, intelligence.Item{
+			Kind:   "integration",
+			Title:  firstNonEmptyString(connector.Name, connector.ID),
+			Detail: fmt.Sprintf("%s · %s · scopes %s", connector.Kind, connector.State, strings.Join(connector.Scopes, ", ")),
+		})
+	}
+	if len(receipts) > 0 {
+		latest := receipts[0]
+		evidence.Facts = append(evidence.Facts, intelligence.Fact{
+			Label: "Latest receipt",
+			Value: fmt.Sprintf("%s %s · %s", latest.ConnectorID, latest.Action, latest.Outcome),
 		})
 	}
 	return evidence, nil

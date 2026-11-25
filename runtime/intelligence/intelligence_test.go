@@ -55,6 +55,23 @@ func TestPlanSelectsIntentAndTools(t *testing.T) {
 	}
 }
 
+func TestPlanRoutesIntegrationQuestions(t *testing.T) {
+	catalog := []Tool{{Name: "workspace.briefing"}, {Name: "integrations.status"}}
+	plan := PlanFor("Which integrations are connected and what needs approval?", catalog)
+	if plan.Intent != IntentIntegrations {
+		t.Fatalf("intent = %q, want integrations", plan.Intent)
+	}
+	found := false
+	for _, tool := range plan.Tools {
+		if tool == "integrations.status" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("tools = %v, want integrations.status", plan.Tools)
+	}
+}
+
 func TestPlanChoosesPanelAndChain(t *testing.T) {
 	if plan := PlanFor("Compare the answer across multiple models", catalog()); plan.Strategy != StrategyPanel {
 		t.Fatalf("strategy = %q, want panel", plan.Strategy)

@@ -25,6 +25,7 @@ import (
 	avatarruntime "COS-Cybersecurity/runtime/avatar"
 	"COS-Cybersecurity/runtime/identity"
 	"COS-Cybersecurity/runtime/partnership"
+	"COS-Cybersecurity/runtime/toolfabric"
 )
 
 const minTokenBytes = 16
@@ -43,6 +44,9 @@ type server struct {
 	avatar             *avatarruntime.Registry
 	avatarErr          error
 	avatarDir          string
+	tools              *toolfabric.Registry
+	toolsErr           error
+	toolsDir           string
 	requireSession     bool
 	token              string
 	masterKey          []byte
@@ -158,6 +162,17 @@ func main() {
 		avatarRegistry = nil
 	}
 
+	// Tool Fabric is the only place an external service is reached. Secrets live
+	// in the workspace's encrypted fabric file and are never returned by the API.
+	toolsDir := envOr("ISI_TOOLFABRIC_DIR", filepath.Join("data", "toolfabric"))
+	toolsRegistry, toolsErr := toolfabric.NewRegistry(toolsDir, key, toolfabric.Options{
+		AllowPrivateHosts: strings.EqualFold(strings.TrimSpace(os.Getenv("ISI_TOOLFABRIC_ALLOW_PRIVATE")), "true"),
+	})
+	if toolsErr != nil {
+		log.Printf("Warning: tool fabric disabled: %v", toolsErr)
+		toolsRegistry = nil
+	}
+
 	srv := &server{
 		engine:             engine,
 		outreach:           outreach,
@@ -172,6 +187,9 @@ func main() {
 		avatar:             avatarRegistry,
 		avatarErr:          avatarErr,
 		avatarDir:          avatarDir,
+		tools:              toolsRegistry,
+		toolsErr:           toolsErr,
+		toolsDir:           toolsDir,
 		requireSession:     requireSession,
 		token:              token,
 		masterKey:          key,
@@ -231,6 +249,7 @@ func (s *server) routes() http.Handler {
 	s.registerIdentity(mux)
 	s.registerAssistant(mux)
 	s.registerAvatar(mux)
+	s.registerIntegrations(mux)
 	// Identity decides who may call the business modules; the connector token
 	// remains the transport credential in front of everything.
 	return s.requireToken(s.requireIdentity(mux))

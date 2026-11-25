@@ -152,6 +152,7 @@ const (
 	IntentOutreach      = "outreach"
 	IntentNegotiation   = "negotiation"
 	IntentModels        = "models"
+	IntentIntegrations  = "integrations"
 )
 
 // Strategy names how an answer is distributed across connections.
@@ -179,6 +180,12 @@ type intentRule struct {
 // The rules are ordered: the first matching intent wins, and the compact
 // workspace briefing is always gathered first when it is in the catalogue.
 var intentRules = []intentRule{
+	{
+		intent:   IntentIntegrations,
+		keywords: []string{"integration", "connector", "github", "receipt", "external action", "approval request"},
+		tools:    []string{"integrations.status"},
+		reason:   "the request is about connected integrations, approvals or execution receipts",
+	},
 	{
 		intent:   IntentModels,
 		keywords: []string{"model", "provider", "connection", "routing", "which ai", "agent", "panel"},

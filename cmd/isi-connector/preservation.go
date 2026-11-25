@@ -65,6 +65,13 @@ func (s *server) handlePreservationStatus(w http.ResponseWriter, r *http.Request
 			} else {
 				entry["store"] = summary
 			}
+		} else if strings.HasSuffix(path, ".toolfabric.enc.json") && s.tools != nil {
+			workspaceID := strings.TrimSuffix(filepath.Base(path), ".toolfabric.enc.json")
+			if summary, err := s.tools.Summary(workspaceID); err != nil {
+				entry["error"] = "could not read the tool fabric store"
+			} else {
+				entry["integrations"] = summary
+			}
 		} else if strings.HasSuffix(path, ".avatar.enc.json") && s.avatar != nil {
 			workspaceID := strings.TrimSuffix(filepath.Base(path), ".avatar.enc.json")
 			if versions, err := s.avatar.VersionCount(workspaceID); err != nil {
@@ -115,6 +122,17 @@ func (s *server) handlePreservationStatus(w http.ResponseWriter, r *http.Request
 			}
 			workspaceID := strings.TrimSuffix(entry.Name(), ".avatar.enc.json")
 			addStore("Avatar configuration ("+workspaceID+")", filepath.Join(avatarDir, entry.Name()))
+		}
+	}
+
+	toolsDir := envOr("ISI_TOOLFABRIC_DIR", filepath.Join("data", "toolfabric"))
+	if entries, err := os.ReadDir(toolsDir); err == nil {
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".toolfabric.enc.json") {
+				continue
+			}
+			workspaceID := strings.TrimSuffix(entry.Name(), ".toolfabric.enc.json")
+			addStore("Integrations ("+workspaceID+")", filepath.Join(toolsDir, entry.Name()))
 		}
 	}
 

@@ -39,6 +39,7 @@ const NAV = [
   { href: '/partnership', label: 'Outreach' },
   { href: '/team', label: 'Team' },
   { href: '/connections', label: 'AI connections' },
+  { href: '/integrations', label: 'Integrations' },
   { href: '/mailboxes', label: 'Mailboxes' },
   { href: '/security', label: 'Security' },
   { href: '/preservation', label: 'Preservation' },

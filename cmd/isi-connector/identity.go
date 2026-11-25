@@ -96,6 +96,27 @@ func workspaceFromPath(path string) (string, bool) {
 // invitation, credential and key operations require admin; reads require read.
 func requiredPermission(method, path string) identity.Permission {
 	switch {
+	case strings.Contains(path, "/integrations"):
+		// Reading connectors and receipts is a workspace read. Creating a
+		// connector or changing its credential needs admin, preparing an action
+		// needs write, and approving or executing an external action needs the
+		// separate send permission so the person who can act is not silently the
+		// person who can authorize it.
+		switch {
+		case strings.Contains(path, "/credentials"):
+			return identity.PermAdmin
+		case strings.HasSuffix(path, "/approve"), strings.HasSuffix(path, "/execute"), strings.HasSuffix(path, "/reject"):
+			return identity.PermSend
+		case method == http.MethodPost && strings.HasSuffix(path, "/integrations"):
+			return identity.PermAdmin
+		case method == http.MethodGet:
+			return identity.PermRead
+		default:
+			// Requesting an action (including a sensitive one that will wait for
+			// approval) is a read-level request. Approving and executing it above
+			// need the send permission.
+			return identity.PermRead
+		}
 	case strings.Contains(path, "/assistant/messages"),
 		strings.Contains(path, "/avatar/design"):
 		// Talking to the assistant and customizing the companion are reads of
@@ -607,6 +628,21 @@ func (s *server) handleWorkspaceRotateKey(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
+	toolsBefore, toolsAfter := "not-configured", "not-configured"
+	if s.tools != nil {
+		toolsBefore, toolsAfter, err = s.tools.Rotate(workspace)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{
+				"error":         "the other stores were rotated, but the tool fabric store could not be: " + err.Error(),
+				"key_id_before": before,
+				"key_id_after":  after,
+				"tools_rotated": false,
+				"tools_before":  toolsBefore,
+				"tools_after":   toolsAfter,
+			})
+			return
+		}
+	}
 	if service, err := s.workspaces.Service(workspace); err == nil {
 		_ = service.RecordEvent(actorLabel(principal), "workspace.key_rotated", workspace, "data key replaced")
 	}
@@ -620,6 +656,9 @@ func (s *server) handleWorkspaceRotateKey(w http.ResponseWriter, r *http.Request
 		"avatar_rotated":       s.avatar != nil,
 		"avatar_key_before":    avatarBefore,
 		"avatar_key_after":     avatarAfter,
+		"tools_rotated":        s.tools != nil,
+		"tools_key_before":     toolsBefore,
+		"tools_key_after":      toolsAfter,
 	})
 }
 
