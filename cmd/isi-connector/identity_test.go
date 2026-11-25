@@ -11,6 +11,7 @@ import (
 
 	"COS-Cybersecurity/runtime/aiconnect"
 	"COS-Cybersecurity/runtime/assistant"
+	avatarruntime "COS-Cybersecurity/runtime/avatar"
 	"COS-Cybersecurity/runtime/identity"
 	"COS-Cybersecurity/runtime/partnership"
 )
@@ -52,11 +53,17 @@ func newAPIHarnessWithEngine(t *testing.T, engine *aiconnect.Engine) *apiHarness
 	if err != nil {
 		t.Fatalf("assistant registry: %v", err)
 	}
+	avatarRegistry, err := avatarruntime.NewRegistry(filepath.Join(dir, "avatar"), key)
+	if err != nil {
+		t.Fatalf("avatar registry: %v", err)
+	}
 	srv := &server{
 		engine:          engine,
 		outreach:        defaultService,
 		assistant:       assistantRegistry,
 		assistantDir:    filepath.Join(dir, "assistant"),
+		avatar:          avatarRegistry,
+		avatarDir:       filepath.Join(dir, "avatar"),
 		workspaces:      registry,
 		identity:        identityService,
 		token:           "test-connector-token-0001",

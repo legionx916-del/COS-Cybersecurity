@@ -3,7 +3,9 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import AppShell, { useShell } from '@/components/AppShell';
+import AvatarStudio from '@/components/AvatarStudio';
 import { api, ApiError, formatDate } from '@/lib/client';
+import type { AvatarMood } from '@/lib/avatar';
 
 interface Fact {
   label: string;
@@ -222,6 +224,7 @@ function AssistantBody() {
   const [title, setTitle] = useState('');
   const [input, setInput] = useState('');
   const [strategy, setStrategy] = useState<'auto' | 'panel' | 'chain'>('auto');
+  const [buddyMood, setBuddyMood] = useState<AvatarMood>('idle');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showThreads, setShowThreads] = useState(false);
@@ -305,6 +308,7 @@ function AssistantBody() {
     const message = (text ?? input).trim();
     if (!message || busy) return;
     setBusy(true);
+    setBuddyMood('thinking');
     setError(null);
     setInput('');
     // Show the operator's turn immediately; the stored turn replaces it below.
@@ -321,6 +325,8 @@ function AssistantBody() {
       setActiveId(conversation.id);
       setTitle(conversation.title);
       setMessages((current) => [...current.filter((item) => item.id !== optimistic.id), ...(conversation.messages ?? [])]);
+      setBuddyMood(data.result.reply.verification?.verdict === 'verified' ? 'celebrating' : 'idle');
+      window.setTimeout(() => setBuddyMood('idle'), 2800);
       const view: ConversationView = {
         id: conversation.id,
         title: conversation.title,
@@ -330,6 +336,8 @@ function AssistantBody() {
       };
       setConversations((current) => [view, ...current.filter((item) => item.id !== conversation.id)]);
     } catch (err) {
+      setBuddyMood('alert');
+      window.setTimeout(() => setBuddyMood('idle'), 2800);
       setMessages((current) => current.filter((item) => item.id !== optimistic.id));
       if (err instanceof ApiError && err.status === 403) {
         setError(`Your role (${role}) cannot use this workspace's assistant. Ask an owner for a membership.`);
@@ -637,6 +645,8 @@ function AssistantBody() {
           </div>
         </section>
       </aside>
+
+      <AvatarStudio workspace={workspace} mood={buddyMood} />
     </div>
   );
 }

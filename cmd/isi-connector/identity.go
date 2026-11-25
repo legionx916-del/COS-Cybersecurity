@@ -96,10 +96,13 @@ func workspaceFromPath(path string) (string, bool) {
 // invitation, credential and key operations require admin; reads require read.
 func requiredPermission(method, path string) identity.Permission {
 	switch {
-	case strings.Contains(path, "/assistant/messages"):
-		// Talking to the assistant is a read of the workspace: every role may
-		// ask. The assistant itself never writes records, sends email or
-		// manages members, so no write permission is needed to converse.
+	case strings.Contains(path, "/assistant/messages"),
+		strings.Contains(path, "/avatar/design"):
+		// Talking to the assistant and customizing the companion are reads of
+		// the workspace: every role may ask and personalize. Neither the
+		// assistant nor the design director writes business records, sends
+		// email or manages members. Manual spec saves and restores are
+		// configuration writes and still require write permission.
 		return identity.PermRead
 	case strings.Contains(path, "/members"),
 		strings.Contains(path, "/invitations"),
@@ -588,6 +591,22 @@ func (s *server) handleWorkspaceRotateKey(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
+	avatarBefore, avatarAfter := "not-configured", "not-configured"
+	if s.avatar != nil {
+		avatarBefore, avatarAfter, err = s.avatar.Rotate(workspace)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{
+				"error":             "the business and assistant stores were rotated, but the avatar store could not be: " + err.Error(),
+				"key_id_before":     before,
+				"key_id_after":      after,
+				"assistant_rotated": s.assistant != nil,
+				"avatar_rotated":    false,
+				"avatar_before":     avatarBefore,
+				"avatar_after":      avatarAfter,
+			})
+			return
+		}
+	}
 	if service, err := s.workspaces.Service(workspace); err == nil {
 		_ = service.RecordEvent(actorLabel(principal), "workspace.key_rotated", workspace, "data key replaced")
 	}
@@ -598,6 +617,9 @@ func (s *server) handleWorkspaceRotateKey(w http.ResponseWriter, r *http.Request
 		"assistant_rotated":    s.assistant != nil,
 		"assistant_key_before": assistantBefore,
 		"assistant_key_after":  assistantAfter,
+		"avatar_rotated":       s.avatar != nil,
+		"avatar_key_before":    avatarBefore,
+		"avatar_key_after":     avatarAfter,
 	})
 }
 

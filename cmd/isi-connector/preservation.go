@@ -65,6 +65,13 @@ func (s *server) handlePreservationStatus(w http.ResponseWriter, r *http.Request
 			} else {
 				entry["store"] = summary
 			}
+		} else if strings.HasSuffix(path, ".avatar.enc.json") && s.avatar != nil {
+			workspaceID := strings.TrimSuffix(filepath.Base(path), ".avatar.enc.json")
+			if versions, err := s.avatar.VersionCount(workspaceID); err != nil {
+				entry["error"] = "could not read the avatar store"
+			} else {
+				entry["avatar"] = map[string]any{"versions": versions}
+			}
 		} else if strings.HasSuffix(path, ".assistant.enc.json") && s.assistant != nil {
 			// Assistant conversations are inventoried too, so an upgrade can
 			// prove it preserved them along with the business records.
@@ -97,6 +104,17 @@ func (s *server) handlePreservationStatus(w http.ResponseWriter, r *http.Request
 			}
 			workspaceID := strings.TrimSuffix(entry.Name(), ".assistant.enc.json")
 			addStore("Assistant conversations ("+workspaceID+")", filepath.Join(assistantDir, entry.Name()))
+		}
+	}
+
+	avatarDir := envOr("ISI_AVATAR_DIR", filepath.Join("data", "avatar"))
+	if entries, err := os.ReadDir(avatarDir); err == nil {
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".avatar.enc.json") {
+				continue
+			}
+			workspaceID := strings.TrimSuffix(entry.Name(), ".avatar.enc.json")
+			addStore("Avatar configuration ("+workspaceID+")", filepath.Join(avatarDir, entry.Name()))
 		}
 	}
 

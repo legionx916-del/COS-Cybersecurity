@@ -22,6 +22,7 @@ import (
 
 	"COS-Cybersecurity/runtime/aiconnect"
 	assistantruntime "COS-Cybersecurity/runtime/assistant"
+	avatarruntime "COS-Cybersecurity/runtime/avatar"
 	"COS-Cybersecurity/runtime/identity"
 	"COS-Cybersecurity/runtime/partnership"
 )
@@ -39,6 +40,9 @@ type server struct {
 	assistant          *assistantruntime.Registry
 	assistantErr       error
 	assistantDir       string
+	avatar             *avatarruntime.Registry
+	avatarErr          error
+	avatarDir          string
 	requireSession     bool
 	token              string
 	masterKey          []byte
@@ -145,6 +149,15 @@ func main() {
 		assistantRegistry = nil
 	}
 
+	// The 3D companion configuration lives beside the conversations, also per
+	// workspace and also encrypted, so a key rotation covers it as well.
+	avatarDir := envOr("ISI_AVATAR_DIR", filepath.Join("data", "avatar"))
+	avatarRegistry, avatarErr := avatarruntime.NewRegistry(avatarDir, key)
+	if avatarErr != nil {
+		log.Printf("Warning: avatar store disabled: %v", avatarErr)
+		avatarRegistry = nil
+	}
+
 	srv := &server{
 		engine:             engine,
 		outreach:           outreach,
@@ -156,6 +169,9 @@ func main() {
 		assistant:          assistantRegistry,
 		assistantErr:       assistantErr,
 		assistantDir:       assistantDir,
+		avatar:             avatarRegistry,
+		avatarErr:          avatarErr,
+		avatarDir:          avatarDir,
 		requireSession:     requireSession,
 		token:              token,
 		masterKey:          key,
@@ -214,6 +230,7 @@ func (s *server) routes() http.Handler {
 	s.registerPartnership(mux)
 	s.registerIdentity(mux)
 	s.registerAssistant(mux)
+	s.registerAvatar(mux)
 	// Identity decides who may call the business modules; the connector token
 	// remains the transport credential in front of everything.
 	return s.requireToken(s.requireIdentity(mux))
