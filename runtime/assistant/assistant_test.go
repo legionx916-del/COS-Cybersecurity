@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"COS-Cybersecurity/runtime/intelligence"
 )
 
 type fakeModel struct {
@@ -101,6 +103,73 @@ func TestAskWithModelStoresBothTurns(t *testing.T) {
 	}
 	if len(stored.Messages) != 2 || stored.Messages[0].Role != "user" || stored.Messages[1].Role != "assistant" {
 		t.Fatalf("unexpected messages: %+v", stored.Messages)
+	}
+}
+
+// TestAskRunsPlannedToolsAndVerifiesTheAnswer covers the engine loop: the plan
+// chooses a tool, the tool evidence reaches the prompt, and the reply is checked
+// against it before it is stored.
+func TestAskRunsPlannedToolsAndVerifiesTheAnswer(t *testing.T) {
+	store := testStore(t, "wsp_test")
+	registry := intelligence.NewRegistry(intelligence.Tool{
+		Name:        "workspace.pipeline",
+		Description: "deals and forecast",
+		Run: func(context.Context) (intelligence.Evidence, error) {
+			return intelligence.Evidence{
+				Summary: "one pipeline fact",
+				Facts:   []intelligence.Fact{{Label: "Open deals", Value: "3"}},
+			}, nil
+		},
+	})
+	model := &fakeModel{reply: ModelReply{Text: "There are 3 open deals.", ProfileID: "openai"}}
+	service := NewService(store, WithModel(model), WithTools(registry))
+
+	result, err := service.Ask(context.Background(), AskInput{
+		WorkspaceID: "wsp_test",
+		Message:     "How is the pipeline?",
+		Actor:       "analyst@example.com",
+		Briefing:    testBriefing(1),
+	})
+	if err != nil {
+		t.Fatalf("ask: %v", err)
+	}
+	if result.Reply.Plan == nil {
+		t.Fatal("reply has no plan")
+	}
+	if result.Reply.Plan.Intent != intelligence.IntentPipeline {
+		t.Fatalf("intent = %q, want pipeline", result.Reply.Plan.Intent)
+	}
+	if len(result.Reply.Tools) != 1 || !result.Reply.Tools[0].OK {
+		t.Fatalf("tools = %+v, want one successful tool", result.Reply.Tools)
+	}
+	if !strings.Contains(model.last.System, "Open deals: 3") {
+		t.Fatalf("tool evidence did not reach the prompt:\n%s", model.last.System)
+	}
+	if result.Reply.Verification == nil || result.Reply.Verification.Verdict != intelligence.VerdictVerified {
+		t.Fatalf("verification = %+v, want verified", result.Reply.Verification)
+	}
+	stored, err := service.Conversation(result.Conversation.ID)
+	if err != nil {
+		t.Fatalf("conversation: %v", err)
+	}
+	if stored.Messages[1].Plan == nil || stored.Messages[1].Verification == nil {
+		t.Fatalf("execution trace was not persisted: %+v", stored.Messages[1])
+	}
+}
+
+func TestAskHonoursAnExplicitPanelStrategy(t *testing.T) {
+	service := NewService(testStore(t, "wsp_test"), WithModel(&fakeModel{reply: ModelReply{Text: "panel answer"}}))
+	result, err := service.Ask(context.Background(), AskInput{
+		WorkspaceID: "wsp_test",
+		Message:     "Summarize the workspace",
+		Strategy:    intelligence.StrategyPanel,
+		Briefing:    testBriefing(1),
+	})
+	if err != nil {
+		t.Fatalf("ask: %v", err)
+	}
+	if result.Reply.Plan == nil || result.Reply.Plan.Strategy != intelligence.StrategyPanel {
+		t.Fatalf("plan = %+v, want panel", result.Reply.Plan)
 	}
 }
 

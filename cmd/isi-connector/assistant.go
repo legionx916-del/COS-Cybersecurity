@@ -12,13 +12,12 @@ import (
 	"COS-Cybersecurity/runtime/aiconnect"
 	"COS-Cybersecurity/runtime/assistant"
 	"COS-Cybersecurity/runtime/identity"
-	"COS-Cybersecurity/runtime/partnership"
+	"COS-Cybersecurity/runtime/intelligence"
 )
 
-// registerAssistant mounts the Omnibot Buddy conversational layer. It is the
-// central experience of the application, but it is still one module on the same
-// connector: it reads the workspace records the other modules saved and stores
-// its conversations in a separate encrypted file per workspace.
+// registerAssistant mounts the Omnibot Buddy intelligence surface. The assistant
+// plans, runs read-only tools over the workspace, asks the connection engine, and
+// verifies the answer against the evidence it gathered.
 func (s *server) registerAssistant(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/workspaces/{ws}/assistant/context", s.handleAssistantContext)
 	mux.HandleFunc("GET /v1/workspaces/{ws}/assistant/conversations", s.handleAssistantConversations)
@@ -50,6 +49,11 @@ func (s *server) handleAssistantContext(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
+	reader := assistantReader{server: s, principal: principal, workspace: workspace, service: service}
+	catalog := []map[string]string{}
+	for _, tool := range reader.registry().List() {
+		catalog = append(catalog, map[string]string{"name": tool.Name, "description": tool.Description})
+	}
 	briefing := s.buildAssistantBriefing(principal, workspace, service)
 	role := principal.Memberships[workspace]
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -58,6 +62,9 @@ func (s *server) handleAssistantContext(w http.ResponseWriter, r *http.Request) 
 		"permissions":  briefing.Permissions,
 		"briefing":     briefing,
 		"capabilities": assistantCapabilities(role),
+		"tools":        catalog,
+		"strategies":   []string{intelligence.StrategyAuto, intelligence.StrategyPanel, intelligence.StrategyChain},
+		"planner":      "deterministic intent rules; every reply carries the plan it used",
 	})
 }
 
@@ -156,14 +163,19 @@ func (s *server) handleAssistantMessages(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	briefing := s.buildAssistantBriefing(principal, workspace, service)
+	reader := assistantReader{server: s, principal: principal, workspace: workspace, service: service}
 
-	// A model is only attached when at least one connection is ready. Otherwise
-	// the service answers with the recorded briefing and labels it as such.
+	// A model is only attached when at least one connection is ready; otherwise
+	// the planner still runs the tools and the reply is the labelled briefing.
 	var model assistant.Model
 	if briefing.Models.Ready > 0 {
 		model = engineAssistantModel{engine: s.engine}
 	}
-	asker := assistant.NewService(store, assistant.WithModel(model))
+	asker := assistant.NewService(
+		store,
+		assistant.WithModel(model),
+		assistant.WithTools(reader.registry()),
+	)
 
 	ctx, cancel := context.WithTimeout(r.Context(), 100*time.Second)
 	defer cancel()
@@ -198,6 +210,7 @@ func writeAssistantError(w http.ResponseWriter, err error) {
 func assistantCapabilities(role identity.Role) []string {
 	out := []string{
 		"ask the assistant and read recorded workspace context",
+		"run read-only workspace tools (pipeline, actions, follow-ups, outreach, negotiations, models)",
 		"keep conversations in this workspace's encrypted store",
 	}
 	if role.Can(identity.PermWrite) {
@@ -215,185 +228,6 @@ func assistantCapabilities(role identity.Role) []string {
 		out = append(out, "manage members, credentials and workspace keys")
 	}
 	return out
-}
-
-// buildAssistantBriefing reads the workspace's saved records. It never estimates:
-// every number here was entered by an operator or computed by the deterministic
-// module that owns it.
-func (s *server) buildAssistantBriefing(principal identity.Principal, workspace string, service *partnership.Service) assistant.Briefing {
-	briefing := assistant.Briefing{
-		WorkspaceID: workspace,
-		RecordedAt:  time.Now().UTC(),
-		Models:      s.modelStatus(),
-	}
-	role := principal.Memberships[workspace]
-	briefing.Role = string(role)
-	for _, permission := range role.Permissions() {
-		briefing.Permissions = append(briefing.Permissions, string(permission))
-	}
-	if s.workspaces != nil {
-		if list, err := s.workspaces.List(); err == nil {
-			for _, item := range list {
-				if item.ID == workspace {
-					briefing.WorkspaceName = item.Name
-					break
-				}
-			}
-		}
-	}
-	if service == nil {
-		briefing.Gaps = append(briefing.Gaps, "the business store is unavailable")
-		return briefing
-	}
-
-	forecast, err := service.Forecast()
-	if err != nil {
-		briefing.Gaps = append(briefing.Gaps, "the forecast could not be read: "+partnership.RedactText(err.Error()))
-	} else {
-		briefing.Facts = append(briefing.Facts, assistant.Fact{
-			Label: "Deals",
-			Value: fmt.Sprintf("%d open, %d won, %d signed contract(s)", forecast.OpenDeals, forecast.WonDeals, forecast.ContractsSigned),
-		})
-		if len(forecast.Currencies) == 0 {
-			briefing.Facts = append(briefing.Facts, assistant.Fact{Label: "Pipeline", Value: "no deal values are recorded"})
-		}
-		for index, currency := range forecast.Currencies {
-			if index >= 2 {
-				break
-			}
-			briefing.Facts = append(briefing.Facts, assistant.Fact{
-				Label: "Weighted pipeline (" + currency.Currency + ")",
-				Value: fmt.Sprintf("%s open value; %s contracted; %s realized",
-					formatCents(currency.OpenValueCents, currency.Currency),
-					formatCents(currency.ContractedCents, currency.Currency),
-					formatCents(currency.RealizedCents, currency.Currency)),
-			})
-		}
-		for index, warning := range forecast.Warnings {
-			if index >= 2 {
-				break
-			}
-			briefing.Gaps = append(briefing.Gaps, warning)
-		}
-	}
-
-	actions, actionErr := service.NextActions(partnership.ActionInput{Limit: 5})
-	if actionErr != nil {
-		briefing.Gaps = append(briefing.Gaps, "ranked actions could not be computed: "+partnership.RedactText(actionErr.Error()))
-	} else {
-		for _, action := range actions.Actions {
-			briefing.Items = append(briefing.Items, assistant.Item{
-				Kind:    "next_action",
-				Title:   action.Organization,
-				Detail:  action.Action,
-				Due:     action.Due,
-				Overdue: action.Overdue,
-			})
-		}
-		for index, warning := range actions.Warnings {
-			if index >= 2 {
-				break
-			}
-			briefing.Gaps = append(briefing.Gaps, warning)
-		}
-	}
-
-	followUps, err := service.FollowUps(14 * 24 * time.Hour)
-	if err != nil {
-		briefing.Gaps = append(briefing.Gaps, "follow-ups could not be read: "+partnership.RedactText(err.Error()))
-	} else {
-		dueSoon := 0
-		for _, item := range followUps.Due {
-			if !item.Overdue {
-				dueSoon++
-			}
-		}
-		briefing.Facts = append(briefing.Facts, assistant.Fact{
-			Label: "Follow-ups",
-			Value: fmt.Sprintf("%d overdue, %d due within 14 days, %d awaiting a reply", followUps.Overdue, dueSoon, len(followUps.AwaitingReply)),
-		})
-		for index, item := range followUps.Due {
-			if index >= 4 {
-				break
-			}
-			briefing.Items = append(briefing.Items, assistant.Item{
-				Kind:    "follow_up",
-				Title:   item.Organization,
-				Detail:  item.Action,
-				Due:     item.Due,
-				Overdue: item.Overdue,
-			})
-		}
-	}
-
-	drafts, err := service.Drafts()
-	if err != nil {
-		briefing.Gaps = append(briefing.Gaps, "drafts could not be read: "+partnership.RedactText(err.Error()))
-	} else {
-		pending, sent := 0, 0
-		for _, draft := range drafts {
-			switch draft.Status {
-			case partnership.DraftPending, partnership.DraftApproved:
-				pending++
-			case partnership.DraftSent:
-				sent++
-			}
-		}
-		briefing.Facts = append(briefing.Facts, assistant.Fact{
-			Label: "Outreach",
-			Value: fmt.Sprintf("%d awaiting approval, %d sent", pending, sent),
-		})
-		for _, draft := range drafts {
-			if draft.Status != partnership.DraftPending || len(briefing.Items) > 14 {
-				continue
-			}
-			briefing.Items = append(briefing.Items, assistant.Item{
-				Kind:   "draft",
-				Title:  firstNonEmptyString(draft.RecipientName, draft.RecipientEmail, "draft "+draft.ID),
-				Detail: firstNonEmptyString(draft.Subject, "awaiting approval"),
-			})
-		}
-	}
-
-	if opportunities, err := service.Opportunities(); err == nil {
-		inMotion := 0
-		for _, opportunity := range opportunities {
-			if opportunity.Stage != partnership.StageIdentified {
-				inMotion++
-			}
-		}
-		briefing.Facts = append(briefing.Facts, assistant.Fact{
-			Label: "Relationships",
-			Value: fmt.Sprintf("%d organizations, %d in motion", len(opportunities), inMotion),
-		})
-	}
-
-	if negotiations, err := service.Negotiations(); err == nil {
-		open := 0
-		for _, negotiation := range negotiations {
-			switch negotiation.Status {
-			case "SIGNED", "CLOSED", "DECLINED":
-			default:
-				open++
-			}
-		}
-		briefing.Facts = append(briefing.Facts, assistant.Fact{
-			Label: "Negotiations",
-			Value: fmt.Sprintf("%d open of %d recorded", open, len(negotiations)),
-		})
-		for index, negotiation := range negotiations {
-			if index >= 3 || open == 0 {
-				break
-			}
-			briefing.Items = append(briefing.Items, assistant.Item{
-				Kind:   "negotiation",
-				Title:  negotiation.Organization,
-				Detail: strings.ReplaceAll(string(negotiation.Status), "_", " "),
-			})
-		}
-	}
-
-	return briefing
 }
 
 // modelStatus reports which connections are actually ready, so neither the UI nor
@@ -429,31 +263,13 @@ func (m engineAssistantModel) Generate(ctx context.Context, req assistant.ModelR
 		return assistant.ModelReply{}, assistant.ErrNoModel
 	}
 	request := aiconnect.Request{Prompt: req.Prompt, System: req.System, MaxTokens: req.MaxTokens}
-	if req.Strategy == "panel" {
-		result, err := m.engine.Orchestrate(ctx, aiconnect.OrchestrationRequest{
-			Request:   request,
-			Strategy:  aiconnect.StrategyFanout,
-			MaxAgents: 3,
-		})
-		if err != nil {
-			return assistant.ModelReply{}, modelFailure(err)
-		}
-		answer := ""
-		panel := []string{}
-		if result != nil {
-			answer = strings.TrimSpace(result.Answer)
-			for _, output := range result.Outputs {
-				if output.Error == "" && strings.TrimSpace(output.Text) != "" {
-					panel = append(panel, output.ProfileID)
-				}
-			}
-		}
-		if answer == "" {
-			return assistant.ModelReply{}, fmt.Errorf("%w: the panel returned no answer", assistant.ErrModelFailed)
-		}
-		return assistant.ModelReply{Text: answer, ProfileID: firstNonEmptyString(result.ProfileID, ""), Panel: panel}, nil
+	if req.Strategy == intelligence.StrategyPanel {
+		return m.panel(ctx, request)
 	}
-	result, err := m.engine.Route(ctx, request)
+	// "auto" and "chain" both use the engine's documented routing, which picks
+	// the best ready candidate and applies its own failover rules.
+	base := request
+	result, err := m.engine.Route(ctx, base)
 	if err != nil {
 		return assistant.ModelReply{}, modelFailure(err)
 	}
@@ -465,6 +281,74 @@ func (m engineAssistantModel) Generate(ctx context.Context, req assistant.ModelR
 		ProfileID: result.ProfileID,
 		Model:     result.Response.Model,
 	}, nil
+}
+
+// panel asks several connected models, then merges their answers with one more
+// routing call. The merged answer is labelled as synthesized and every consulted
+// profile is recorded.
+func (m engineAssistantModel) panel(ctx context.Context, request aiconnect.Request) (assistant.ModelReply, error) {
+	result, err := m.engine.Orchestrate(ctx, aiconnect.OrchestrationRequest{
+		Request:   request,
+		Strategy:  aiconnect.StrategyFanout,
+		MaxAgents: 3,
+	})
+	if err != nil && (result == nil || result.Answer == "") {
+		return assistant.ModelReply{}, modelFailure(err)
+	}
+	candidates := []aiconnect.AgentOutput{}
+	panel := []string{}
+	if result != nil {
+		for _, output := range result.Outputs {
+			if output.Error != "" || strings.TrimSpace(output.Text) == "" {
+				continue
+			}
+			candidates = append(candidates, output)
+			panel = append(panel, output.ProfileID)
+		}
+	}
+	if len(candidates) == 0 {
+		return assistant.ModelReply{}, fmt.Errorf("%w: every agent in the panel failed", assistant.ErrModelFailed)
+	}
+	if len(candidates) == 1 {
+		return assistant.ModelReply{Text: candidates[0].Text, ProfileID: candidates[0].ProfileID, Panel: panel}, nil
+	}
+
+	merged, mergeErr := m.engine.Route(ctx, aiconnect.Request{
+		System:    "You are the coordinating agent for Omnibot Buddy. Merge the candidate answers into one answer for the operator. Use only figures and facts that appear in the candidates or their workspace context; never add a number. Where candidates disagree, say which claim is unsupported. Be concise.",
+		Prompt:    panelSynthesisPrompt(request.Prompt, candidates),
+		MaxTokens: 1200,
+	})
+	if mergeErr != nil || merged == nil || merged.Response == nil || strings.TrimSpace(merged.Response.Text) == "" {
+		// Synthesis is best-effort: the first successful candidate is still a real
+		// answer, and the panel list shows every model that was consulted.
+		return assistant.ModelReply{Text: candidates[0].Text, ProfileID: candidates[0].ProfileID, Panel: panel}, nil
+	}
+	return assistant.ModelReply{
+		Text:        merged.Response.Text,
+		ProfileID:   merged.ProfileID,
+		Model:       merged.Response.Model,
+		Panel:       panel,
+		Synthesized: true,
+	}, nil
+}
+
+func panelSynthesisPrompt(original string, candidates []aiconnect.AgentOutput) string {
+	var sb strings.Builder
+	sb.WriteString("Operator request:\n")
+	sb.WriteString(original)
+	sb.WriteString("\n\nCandidate answers:\n")
+	for _, candidate := range candidates {
+		fmt.Fprintf(&sb, "\n[%s]\n%s\n", candidate.ProfileID, truncateText(candidate.Text, 2000))
+	}
+	sb.WriteString("\nReturn one merged answer, then name which candidate supported each key figure.")
+	return sb.String()
+}
+
+func truncateText(value string, limit int) string {
+	if len(value) <= limit {
+		return value
+	}
+	return value[:limit] + "…"
 }
 
 func modelFailure(err error) error {

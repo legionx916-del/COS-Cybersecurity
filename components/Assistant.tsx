@@ -43,6 +43,36 @@ interface AssistantContext {
   permissions: string[];
   briefing: Briefing;
   capabilities: string[];
+  tools?: { name: string; description: string }[];
+  strategies?: string[];
+  planner?: string;
+}
+
+interface Plan {
+  intent: string;
+  strategy: string;
+  tools: string[];
+  reasons?: string[];
+}
+
+interface ToolEvidence {
+  tool: string;
+  ok: boolean;
+  error?: string;
+  latency_ms?: number;
+  summary?: string;
+  facts?: Fact[];
+  items?: BriefingItem[];
+  notes?: string[];
+}
+
+interface Verification {
+  verdict: string;
+  figures_checked: number;
+  figures_supported: number;
+  unsupported?: string[];
+  unsafe_claims?: string[];
+  notes?: string[];
 }
 
 interface ConversationView {
@@ -64,8 +94,12 @@ interface Message {
   profile_id?: string;
   model?: string;
   panel?: string[];
+  synthesized?: boolean;
   evidence?: string[];
   error?: string;
+  plan?: Plan;
+  tools?: ToolEvidence[];
+  verification?: Verification;
 }
 
 interface Conversation {
@@ -87,6 +121,74 @@ const QUICK_PROMPTS = [
   'Which follow-ups are overdue and why do they matter?',
   'Draft a plan for the highest-priority relationship.',
 ];
+
+function verificationTone(verdict?: string) {
+  switch (verdict) {
+    case 'verified':
+      return 'text-emerald-300';
+    case 'partial':
+      return 'text-amber-300';
+    case 'unsupported':
+    case 'no_evidence':
+      return 'text-red-300';
+    default:
+      return 'text-zinc-400';
+  }
+}
+
+// ExecutionTrace shows how the answer was produced: the plan, the read-only tools
+// that ran, and the verification against their evidence. It is the engine's
+// visible record, not a hidden chain of thought.
+function ExecutionTrace({ message }: { message: Message }) {
+  const plan = message.plan;
+  const tools = message.tools ?? [];
+  const verification = message.verification;
+  if (!plan && tools.length === 0 && !verification) return null;
+  const failures = tools.filter((tool) => !tool.ok).length;
+  return (
+    <details className="mt-2 rounded border border-zinc-800 bg-black/40 px-2 py-1.5">
+      <summary className="cursor-pointer text-[10px] uppercase tracking-wider text-zinc-500">
+        execution · {plan?.intent ?? 'workspace'} · {plan?.strategy ?? 'auto'} · {tools.length - failures}/{tools.length} tools
+        {verification && <span className={verificationTone(verification.verdict)}> · {verification.verdict}</span>}
+      </summary>
+      <div className="mt-1.5 space-y-1 text-[10px] leading-relaxed text-zinc-400">
+        {plan && (
+          <p>
+            Plan: intent <span className="text-zinc-300">{plan.intent}</span>, strategy{' '}
+            <span className="text-zinc-300">{plan.strategy}</span>, tools{' '}
+            <span className="text-zinc-300">{plan.tools.length > 0 ? plan.tools.join(', ') : 'none'}</span>
+          </p>
+        )}
+        {plan?.reasons?.map((reason) => (
+          <p key={reason} className="text-zinc-500">
+            · {reason}
+          </p>
+        ))}
+        {tools.map((tool) => (
+          <p key={tool.tool} className={tool.ok ? 'text-zinc-400' : 'text-amber-300'}>
+            {tool.tool} ·{' '}
+            {tool.ok
+              ? `${tool.facts?.length ?? 0} facts, ${tool.items?.length ?? 0} items`
+              : tool.error ?? 'failed'}
+            {typeof tool.latency_ms === 'number' ? ` · ${tool.latency_ms}ms` : ''}
+          </p>
+        ))}
+        {verification && (
+          <p className={verificationTone(verification.verdict)}>
+            Verification · {verification.verdict} · {verification.figures_supported}/{verification.figures_checked} figures supported
+            {verification.unsupported && verification.unsupported.length > 0 ? ` · unsupported: ${verification.unsupported.join(', ')}` : ''}
+          </p>
+        )}
+        {verification?.notes?.map((note) => (
+          <p key={note} className="text-zinc-500">
+            · {note}
+          </p>
+        ))}
+        {message.synthesized && <p className="text-emerald-300/80">Synthesized from {message.panel?.length ?? 0} models</p>}
+      </div>
+    </details>
+  );
+}
 
 function modeBadge(message: Message) {
   if (message.role === 'user') return null;
@@ -119,7 +221,7 @@ function AssistantBody() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [title, setTitle] = useState('');
   const [input, setInput] = useState('');
-  const [strategy, setStrategy] = useState<'auto' | 'panel'>('auto');
+  const [strategy, setStrategy] = useState<'auto' | 'panel' | 'chain'>('auto');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showThreads, setShowThreads] = useState(false);
@@ -305,11 +407,12 @@ function AssistantBody() {
               Mode
               <select
                 value={strategy}
-                onChange={(event) => setStrategy(event.target.value as 'auto' | 'panel')}
+                onChange={(event) => setStrategy(event.target.value as 'auto' | 'panel' | 'chain')}
                 className="rounded border border-zinc-700 bg-zinc-900 px-1.5 py-1 text-[11px] text-zinc-200"
               >
-                <option value="auto">Best model</option>
+                <option value="auto">Auto (planner)</option>
                 <option value="panel">Panel of 3</option>
+                <option value="chain">Chain fallback</option>
               </select>
             </label>
           </div>
@@ -382,6 +485,7 @@ function AssistantBody() {
                       )}
                     </div>
                   )}
+                  {message.role === 'assistant' && <ExecutionTrace message={message} />}
                 </div>
               </div>
             ))
@@ -463,6 +567,18 @@ function AssistantBody() {
                       {context.briefing.gaps?.map((gap) => (
                         <li key={gap} className="text-[10px] leading-snug text-amber-200/80">
                           {gap}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {(context.tools?.length ?? 0) > 0 && (
+                  <div className="rounded border border-zinc-800 bg-black/40 px-2 py-1.5">
+                    <p className="text-[10px] uppercase tracking-wider text-zinc-500">Read-only tools</p>
+                    <ul className="mt-1 space-y-0.5">
+                      {context.tools?.map((tool) => (
+                        <li key={tool.name} title={tool.description} className="truncate text-[10px] text-zinc-400">
+                          · {tool.name}
                         </li>
                       ))}
                     </ul>

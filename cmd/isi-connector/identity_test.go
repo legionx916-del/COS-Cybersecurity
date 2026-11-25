@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"COS-Cybersecurity/runtime/aiconnect"
 	"COS-Cybersecurity/runtime/assistant"
 	"COS-Cybersecurity/runtime/identity"
 	"COS-Cybersecurity/runtime/partnership"
@@ -20,6 +21,12 @@ type apiHarness struct {
 }
 
 func newAPIHarness(t *testing.T) *apiHarness {
+	return newAPIHarnessWithEngine(t, nil)
+}
+
+// newAPIHarnessWithEngine builds the same handler with a real connection engine,
+// used by the assistant tests that route to a stub model endpoint.
+func newAPIHarnessWithEngine(t *testing.T, engine *aiconnect.Engine) *apiHarness {
 	t.Helper()
 	dir := t.TempDir()
 	key := bytes.Repeat([]byte{8}, 32)
@@ -46,6 +53,7 @@ func newAPIHarness(t *testing.T) *apiHarness {
 		t.Fatalf("assistant registry: %v", err)
 	}
 	srv := &server{
+		engine:          engine,
 		outreach:        defaultService,
 		assistant:       assistantRegistry,
 		assistantDir:    filepath.Join(dir, "assistant"),
