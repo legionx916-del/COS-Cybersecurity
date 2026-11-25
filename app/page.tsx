@@ -1,7 +1,7 @@
 import { redirect } from 'next/navigation';
 
-// The command center is the front door of the application. The lower-level
-// execution console moved to /console and keeps working for operators.
+// The assistant is the front door of Omnibot Buddy. The command center and the
+// lower-level execution console remain one click away and keep working.
 export default function Home() {
-  redirect('/command-center');
+  redirect('/assistant');
 }

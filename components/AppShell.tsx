@@ -33,11 +33,13 @@ export function useShell(): ShellValue {
 }
 
 const NAV = [
+  { href: '/assistant', label: 'Assistant' },
   { href: '/command-center', label: 'Command center' },
   { href: '/business-development', label: 'Business development' },
   { href: '/partnership', label: 'Outreach' },
   { href: '/team', label: 'Team' },
-  { href: '/connections', label: 'Mailboxes' },
+  { href: '/connections', label: 'AI connections' },
+  { href: '/mailboxes', label: 'Mailboxes' },
   { href: '/security', label: 'Security' },
   { href: '/preservation', label: 'Preservation' },
   { href: '/console', label: 'Console' },
@@ -153,7 +155,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
       <div className="min-h-dvh bg-black text-zinc-200">
         <header className="border-b border-zinc-800 bg-zinc-950/90">
           <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-3 px-4 py-3">
-            <Link href="/command-center" className="mr-2 flex items-center gap-2">
+            <Link href="/assistant" className="mr-2 flex items-center gap-2">
               <span className="grid h-7 w-7 place-items-center rounded border border-emerald-500/40 bg-emerald-500/10 text-xs font-bold text-emerald-300">OB</span>
               <span className="text-sm font-semibold tracking-tight text-zinc-100">Omnibot Buddy</span>
               <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] uppercase tracking-widest text-zinc-400">ISI</span>

@@ -7,7 +7,7 @@ import type { AuthStatus } from '@/lib/session';
 export default function SignInForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const next = searchParams.get('next') || '/command-center';
+  const next = searchParams.get('next') || '/assistant';
 
   const [status, setStatus] = useState<AuthStatus | null>(null);
   const [mode, setMode] = useState<'signin' | 'bootstrap'>('signin');
@@ -57,7 +57,7 @@ export default function SignInForm() {
       });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload?.error ?? `sign-in failed with HTTP ${response.status}`);
-      router.replace(next.startsWith('/') ? next : '/command-center');
+      router.replace(next.startsWith('/') ? next : '/assistant');
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -71,7 +71,7 @@ export default function SignInForm() {
         <span className="grid h-10 w-10 place-items-center rounded border border-emerald-500/40 bg-emerald-500/10 text-sm font-bold text-emerald-300">OB</span>
         <div>
           <h1 className="text-lg font-semibold text-zinc-100">Omnibot Buddy</h1>
-          <p className="text-xs uppercase tracking-[0.2em] text-zinc-500">Enterprise command center</p>
+          <p className="text-xs uppercase tracking-[0.2em] text-zinc-500">ISI enterprise assistant</p>
         </div>
       </div>
 

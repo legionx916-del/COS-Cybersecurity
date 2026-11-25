@@ -65,6 +65,15 @@ func (s *server) handlePreservationStatus(w http.ResponseWriter, r *http.Request
 			} else {
 				entry["store"] = summary
 			}
+		} else if strings.HasSuffix(path, ".assistant.enc.json") && s.assistant != nil {
+			// Assistant conversations are inventoried too, so an upgrade can
+			// prove it preserved them along with the business records.
+			workspaceID := strings.TrimSuffix(filepath.Base(path), ".assistant.enc.json")
+			if conversations, turns, err := s.assistant.ConversationCount(workspaceID); err != nil {
+				entry["error"] = "could not read the assistant store"
+			} else {
+				entry["assistant"] = map[string]any{"conversations": conversations, "messages": turns}
+			}
 		}
 		types = append(types, entry)
 	}
@@ -78,6 +87,16 @@ func (s *server) handlePreservationStatus(w http.ResponseWriter, r *http.Request
 			if entry.IsDir() {
 				addStore("Workspace "+entry.Name(), filepath.Join(s.workspaceDir, entry.Name(), "partnership.enc.json"))
 			}
+		}
+	}
+	assistantDir := envOr("ISI_ASSISTANT_DIR", filepath.Join("data", "assistant"))
+	if entries, err := os.ReadDir(assistantDir); err == nil {
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".assistant.enc.json") {
+				continue
+			}
+			workspaceID := strings.TrimSuffix(entry.Name(), ".assistant.enc.json")
+			addStore("Assistant conversations ("+workspaceID+")", filepath.Join(assistantDir, entry.Name()))
 		}
 	}
 

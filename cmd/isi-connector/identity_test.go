@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"COS-Cybersecurity/runtime/assistant"
 	"COS-Cybersecurity/runtime/identity"
 	"COS-Cybersecurity/runtime/partnership"
 )
@@ -40,8 +41,14 @@ func newAPIHarness(t *testing.T) *apiHarness {
 	if err != nil {
 		t.Fatalf("default service: %v", err)
 	}
+	assistantRegistry, err := assistant.NewRegistry(filepath.Join(dir, "assistant"), key)
+	if err != nil {
+		t.Fatalf("assistant registry: %v", err)
+	}
 	srv := &server{
 		outreach:        defaultService,
+		assistant:       assistantRegistry,
+		assistantDir:    filepath.Join(dir, "assistant"),
 		workspaces:      registry,
 		identity:        identityService,
 		token:           "test-connector-token-0001",

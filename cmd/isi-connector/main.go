@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"COS-Cybersecurity/runtime/aiconnect"
+	assistantruntime "COS-Cybersecurity/runtime/assistant"
 	"COS-Cybersecurity/runtime/identity"
 	"COS-Cybersecurity/runtime/partnership"
 )
@@ -35,6 +36,9 @@ type server struct {
 	workspacesErr      error
 	identity           *identity.Service
 	identityErr        error
+	assistant          *assistantruntime.Registry
+	assistantErr       error
+	assistantDir       string
 	requireSession     bool
 	token              string
 	masterKey          []byte
@@ -131,6 +135,16 @@ func main() {
 		}
 	}
 
+	// Omnibot Buddy conversations live in their own encrypted file per
+	// workspace, so assistant history never mixes with business records and a
+	// workspace key rotation covers both.
+	assistantDir := envOr("ISI_ASSISTANT_DIR", filepath.Join("data", "assistant"))
+	assistantRegistry, assistantErr := assistantruntime.NewRegistry(assistantDir, key)
+	if assistantErr != nil {
+		log.Printf("Warning: assistant store disabled: %v", assistantErr)
+		assistantRegistry = nil
+	}
+
 	srv := &server{
 		engine:             engine,
 		outreach:           outreach,
@@ -139,6 +153,9 @@ func main() {
 		workspacesErr:      workspacesErr,
 		identity:           identityService,
 		identityErr:        identityErr,
+		assistant:          assistantRegistry,
+		assistantErr:       assistantErr,
+		assistantDir:       assistantDir,
 		requireSession:     requireSession,
 		token:              token,
 		masterKey:          key,
@@ -196,6 +213,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("GET /v1/profiles/{id}/diagnostics", s.handleDiagnostics)
 	s.registerPartnership(mux)
 	s.registerIdentity(mux)
+	s.registerAssistant(mux)
 	// Identity decides who may call the business modules; the connector token
 	// remains the transport credential in front of everything.
 	return s.requireToken(s.requireIdentity(mux))

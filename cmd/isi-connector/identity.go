@@ -96,6 +96,11 @@ func workspaceFromPath(path string) (string, bool) {
 // invitation, credential and key operations require admin; reads require read.
 func requiredPermission(method, path string) identity.Permission {
 	switch {
+	case strings.Contains(path, "/assistant/messages"):
+		// Talking to the assistant is a read of the workspace: every role may
+		// ask. The assistant itself never writes records, sends email or
+		// manages members, so no write permission is needed to converse.
+		return identity.PermRead
 	case strings.Contains(path, "/members"),
 		strings.Contains(path, "/invitations"),
 		strings.Contains(path, "/rotate-key"),
@@ -568,10 +573,32 @@ func (s *server) handleWorkspaceRotateKey(w http.ResponseWriter, r *http.Request
 		writeOutreachError(w, err)
 		return
 	}
+	assistantBefore, assistantAfter := "not-configured", "not-configured"
+	if s.assistant != nil {
+		assistantBefore, assistantAfter, err = s.assistant.Rotate(workspace)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{
+				"error":             "the business store was rotated, but the assistant store could not be: " + err.Error(),
+				"key_id_before":     before,
+				"key_id_after":      after,
+				"assistant_rotated": false,
+				"assistant_before":  assistantBefore,
+				"assistant_after":   assistantAfter,
+			})
+			return
+		}
+	}
 	if service, err := s.workspaces.Service(workspace); err == nil {
 		_ = service.RecordEvent(actorLabel(principal), "workspace.key_rotated", workspace, "data key replaced")
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"rotated": true, "key_id_before": before, "key_id_after": after})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"rotated":              true,
+		"key_id_before":        before,
+		"key_id_after":         after,
+		"assistant_rotated":    s.assistant != nil,
+		"assistant_key_before": assistantBefore,
+		"assistant_key_after":  assistantAfter,
+	})
 }
 
 func writeIdentityError(w http.ResponseWriter, err error) {
