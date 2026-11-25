@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ISI Legion</string>
+    <!-- 10.0.2.2 reaches the host machine from the Android emulator. -->
+    <string name="orchestrator_endpoint">http://10.0.2.2:8501/evaluate</string>
+</resources>

@@ -1,0 +1,3 @@
+# Copy to local.properties and point sdk.dir at your own Android SDK.
+# local.properties is gitignored; never commit a machine-specific path.
+sdk.dir=/path/to/Android/Sdk

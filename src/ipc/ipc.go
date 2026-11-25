@@ -1,6 +1,7 @@
 package ipc
 
 import (
+    "crypto/subtle"
     "log"
     "net"
     "os"
@@ -24,8 +25,28 @@ type SafetyLatch struct {
 
 var SystemLatch = &SafetyLatch{KeysAuthorized: false}
 
+// adminSignatureEnv names the environment variable holding the three-key
+// release signature. It is read at call time so no release credential is
+// compiled into the binary.
+const adminSignatureEnv = "COS_ADMIN_SIGNATURE"
+
+// validateAdminSignature compares a presented token against the configured
+// release signature in constant time. When no signature is configured, every
+// release attempt is refused instead of falling back to a built-in token.
+func validateAdminSignature(token string) bool {
+    expected := os.Getenv(adminSignatureEnv)
+    if expected == "" || token == "" {
+        return false
+    }
+    return subtle.ConstantTimeCompare([]byte(token), []byte(expected)) == 1
+}
+
 func StartListener() {
     logrouter.Emit("KEYBOARD_IPC", "SOCKET_INIT", "Initializing standard smart keyboard socket link: "+SocketPath)
+
+    if os.Getenv(adminSignatureEnv) == "" {
+        logrouter.Emit("SECURITY", "ADMIN_SIG_UNSET", adminSignatureEnv+" is not set; three-key release is disabled")
+    }
 
     if err := os.RemoveAll(SocketPath); err != nil {
         log.Printf("[-] Warning: Failed to clear old socket path: %v", err)
@@ -72,7 +93,7 @@ func handleConnection(conn net.Conn) {
     // Route A: Check if inbound data is a Three-Key administrative authorization key signature
     if strings.HasPrefix(rawPayload, "SIGN_RELEASE:") {
         token := strings.TrimSpace(strings.TrimPrefix(rawPayload, "SIGN_RELEASE:"))
-        if token == "REDACTED_RELEASE_SIGNATURE_ROTATED_2026_11_25" {
+        if validateAdminSignature(token) {
             SystemLatch.mu.Lock()
             SystemLatch.KeysAuthorized = true
             SystemLatch.mu.Unlock()

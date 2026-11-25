@@ -1,0 +1,414 @@
+// Command isi-connector exposes the ISI Universal AI Connection Engine over a
+// loopback HTTP API. The operator console talks to it server-side; browser
+// bundles never receive credentials and never call a provider directly.
+//
+// It fails closed: without ISI_CONNECTOR_TOKEN (16+ bytes) and a usable master
+// key, it refuses to start.
+package main
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"COS-Cybersecurity/runtime/aiconnect"
+)
+
+const minTokenBytes = 16
+
+type server struct {
+	engine *aiconnect.Engine
+	token  string
+}
+
+func main() {
+	token := strings.TrimSpace(os.Getenv("ISI_CONNECTOR_TOKEN"))
+	if len(token) < minTokenBytes {
+		log.Fatalf("Fatal: ISI_CONNECTOR_TOKEN must be set and at least %d bytes; refusing to start an unauthenticated connector", minTokenBytes)
+	}
+
+	keyPath := envOr("ISI_KEY_FILE", filepath.Join("data", "cos-master.key"))
+	key, err := aiconnect.LoadOrCreateMasterKey(os.Getenv("ISI_MASTER_KEY"), keyPath)
+	if err != nil {
+		log.Fatalf("Fatal: cannot load credential master key: %v", err)
+	}
+
+	storePath := envOr("ISI_CREDENTIAL_STORE", filepath.Join("data", "credentials.enc.json"))
+	store, err := aiconnect.NewFileStore(storePath, key)
+	if err != nil {
+		log.Fatalf("Fatal: cannot open encrypted credential store: %v", err)
+	}
+
+	configPath := envOr("ISI_PROFILE_CONFIG", filepath.Join("data", "profiles.json"))
+	configs, err := aiconnect.NewFileConfigStore(configPath)
+	if err != nil {
+		log.Fatalf("Fatal: cannot open profile configuration file: %v", err)
+	}
+
+	engine := aiconnect.NewEngine(aiconnect.WithStore(store), aiconnect.WithConfigStore(configs))
+	srv := &server{engine: engine, token: token}
+
+	addr := envOr("ISI_CONNECTOR_ADDR", "127.0.0.1") + ":" + envOr("ISI_CONNECTOR_PORT", "8610")
+	httpServer := &http.Server{
+		Addr:              addr,
+		Handler:           srv.routes(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      120 * time.Second,
+		IdleTimeout:       90 * time.Second,
+	}
+
+	health := engine.Health()
+	log.Printf("ISI connector listening on %s (%d profiles, %d ready, credential store %s, config %s)",
+		addr, health.Total, health.Ready, storePath, configPath)
+
+	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Fatalf("Fatal: connector listener failed: %v", err)
+	}
+}
+
+func envOr(key, fallback string) string {
+	if value := strings.TrimSpace(os.Getenv(key)); value != "" {
+		return value
+	}
+	return fallback
+}
+
+func (s *server) routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/health", s.handleHealth)
+	mux.HandleFunc("GET /v1/profiles", s.handleListProfiles)
+	mux.HandleFunc("POST /v1/profiles", s.handleCreateProfile)
+	mux.HandleFunc("GET /v1/profiles/{id}", s.handleGetProfile)
+	mux.HandleFunc("PATCH /v1/profiles/{id}", s.handleConfigureProfile)
+	mux.HandleFunc("POST /v1/profiles/{id}/credentials", s.handleSetCredentials)
+	mux.HandleFunc("DELETE /v1/profiles/{id}/credentials", s.handleDeleteCredentials)
+	mux.HandleFunc("POST /v1/profiles/{id}/connect", s.handleConnect)
+	mux.HandleFunc("POST /v1/profiles/{id}/verify", s.handleVerify)
+	mux.HandleFunc("POST /v1/profiles/{id}/tools/call", s.handleCallTool)
+	mux.HandleFunc("POST /v1/execute", s.handleExecute)
+	mux.HandleFunc("POST /v1/stream", s.handleStream)
+	mux.HandleFunc("POST /v1/reconnect", s.handleReconnect)
+	return s.requireToken(mux)
+}
+
+func (s *server) requireToken(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		presented := strings.TrimSpace(r.Header.Get("X-ISI-Token"))
+		if presented == "" {
+			presented = strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+		}
+		if presented == "" || subtle.ConstantTimeCompare([]byte(presented), []byte(s.token)) != 1 {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "missing or invalid connector token"})
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	report := s.engine.Health()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":     "ok",
+		"ready":      report.Ready,
+		"total":      report.Total,
+		"by_state":   report.ByState,
+		"checked_at": report.CheckedAt,
+	})
+}
+
+func (s *server) handleListProfiles(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"profiles": s.engine.List()})
+}
+
+type createProfileRequest struct {
+	ID          string                 `json:"id"`
+	Name        string                 `json:"name"`
+	Kind        aiconnect.Kind         `json:"kind"`
+	Protocol    string                 `json:"protocol"`
+	Endpoint    string                 `json:"endpoint"`
+	Model       string                 `json:"model"`
+	AuthMethods []aiconnect.AuthMethod `json:"auth_methods"`
+	Requires    *bool                  `json:"requires_credentials"`
+	Streaming   bool                   `json:"streaming"`
+	Tools       bool                   `json:"tool_calling"`
+	ContextSize int                    `json:"context_window"`
+}
+
+func (s *server) handleCreateProfile(w http.ResponseWriter, r *http.Request) {
+	var req createProfileRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	if req.Kind == "" {
+		req.Kind = aiconnect.KindSelfHosted
+	}
+	if req.Protocol == "" {
+		req.Protocol = aiconnect.ProtocolOpenAIChat
+	}
+	requires := req.Protocol != aiconnect.ProtocolOllama
+	if req.Requires != nil {
+		requires = *req.Requires
+	}
+	methods := req.AuthMethods
+	if len(methods) == 0 {
+		if requires {
+			methods = []aiconnect.AuthMethod{aiconnect.AuthAPIKey}
+		} else {
+			methods = []aiconnect.AuthMethod{aiconnect.AuthNone}
+		}
+	}
+
+	profile := aiconnect.Profile{
+		ID:                  req.ID,
+		Name:                req.Name,
+		Kind:                req.Kind,
+		Protocol:            req.Protocol,
+		Endpoint:            req.Endpoint,
+		Model:               req.Model,
+		AuthMethods:         methods,
+		RequiresCredentials: requires,
+		Capabilities: aiconnect.Capabilities{
+			TextGeneration: true,
+			Streaming:      req.Streaming,
+			ToolCalling:    req.Tools,
+			ContextWindow:  req.ContextSize,
+		},
+	}
+	if err := s.engine.Register(profile); err != nil {
+		writeError(w, err)
+		return
+	}
+	created, err := s.engine.Get(req.ID)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"profile": created})
+}
+
+func (s *server) handleGetProfile(w http.ResponseWriter, r *http.Request) {
+	profile, err := s.engine.Get(r.PathValue("id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"profile": profile})
+}
+
+func (s *server) handleConfigureProfile(w http.ResponseWriter, r *http.Request) {
+	var cfg aiconnect.ProfileConfig
+	if err := decodeJSON(r, &cfg); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	profile, err := s.engine.Configure(r.PathValue("id"), cfg)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"profile": profile})
+}
+
+func (s *server) handleSetCredentials(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Values map[string]string `json:"values"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	profile, err := s.engine.SetCredentials(r.Context(), r.PathValue("id"), body.Values)
+	if err != nil {
+		// The credential is stored even when the connection attempt failed; the
+		// response carries the profile so the console can show the real state.
+		writeJSON(w, statusFor(err), map[string]any{"error": aiconnect.Redact(err.Error()), "profile": profile})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"profile": profile})
+}
+
+func (s *server) handleDeleteCredentials(w http.ResponseWriter, r *http.Request) {
+	profile, err := s.engine.DeleteCredentials(r.PathValue("id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"profile": profile})
+}
+
+func (s *server) handleConnect(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
+	profile, err := s.engine.Connect(ctx, r.PathValue("id"))
+	if err != nil {
+		writeJSON(w, statusFor(err), map[string]any{"error": aiconnect.Redact(err.Error()), "profile": profile})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"profile": profile})
+}
+
+func (s *server) handleVerify(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+	defer cancel()
+	profile, err := s.engine.Verify(ctx, r.PathValue("id"))
+	if err != nil {
+		writeJSON(w, statusFor(err), map[string]any{"error": aiconnect.Redact(err.Error()), "profile": profile})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"profile": profile})
+}
+
+func (s *server) handleCallTool(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Tool      string         `json:"tool"`
+		Arguments map[string]any `json:"arguments"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
+	result, err := s.engine.CallTool(ctx, r.PathValue("id"), body.Tool, body.Arguments)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"result": result})
+}
+
+func (s *server) handleExecute(w http.ResponseWriter, r *http.Request) {
+	var req aiconnect.Request
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	if strings.TrimSpace(req.Prompt) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "prompt is required"})
+		return
+	}
+	if len(req.Prompt) > 16000 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "prompt exceeds 16000 characters"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
+	defer cancel()
+
+	var result *aiconnect.Result
+	var err error
+	if strings.TrimSpace(req.Profile) != "" {
+		result, err = s.engine.Execute(ctx, req.Profile, req)
+	} else {
+		result, err = s.engine.Route(ctx, req)
+	}
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"result": result})
+}
+
+func (s *server) handleStream(w http.ResponseWriter, r *http.Request) {
+	var req aiconnect.Request
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "streaming unsupported by this server"})
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+
+	enc := json.NewEncoder(w)
+	emit := func(delta aiconnect.Delta) error {
+		if err := enc.Encode(map[string]any{"delta": delta.Text}); err != nil {
+			return err
+		}
+		flusher.Flush()
+		return nil
+	}
+
+	target := req.Profile
+	if target == "" {
+		result, err := s.engine.Route(r.Context(), aiconnect.Request{Prompt: req.Prompt, Requirements: req.Requirements})
+		if err != nil {
+			_ = enc.Encode(map[string]any{"error": aiconnect.Redact(err.Error())})
+			return
+		}
+		target = result.ProfileID
+	}
+
+	if err := s.engine.Stream(r.Context(), target, req, emit); err != nil {
+		_ = enc.Encode(map[string]any{"error": aiconnect.Redact(err.Error())})
+		return
+	}
+	_ = enc.Encode(map[string]any{"done": true})
+}
+
+func (s *server) handleReconnect(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
+	defer cancel()
+	results := s.engine.Reconnect(ctx)
+	sort.SliceStable(results, func(i, j int) bool { return results[i].ProfileID < results[j].ProfileID })
+	writeJSON(w, http.StatusOK, map[string]any{"reconnect": results})
+}
+
+func decodeJSON(r *http.Request, into any) error {
+	defer r.Body.Close()
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 64<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(into); err != nil {
+		return fmt.Errorf("invalid JSON body: %v", err)
+	}
+	return nil
+}
+
+func statusFor(err error) int {
+	switch {
+	case errors.Is(err, aiconnect.ErrInvalidRequest):
+		return http.StatusBadRequest
+	case errors.Is(err, aiconnect.ErrCredentialsRequired):
+		return http.StatusConflict
+	case errors.Is(err, aiconnect.ErrAuthFailed):
+		return http.StatusUnauthorized
+	case errors.Is(err, aiconnect.ErrPermissionDenied):
+		return http.StatusForbidden
+	case errors.Is(err, aiconnect.ErrNotConnected):
+		return http.StatusConflict
+	case errors.Is(err, aiconnect.ErrUnsupported):
+		return http.StatusUnprocessableEntity
+	case errors.Is(err, aiconnect.ErrRateLimited):
+		return http.StatusTooManyRequests
+	case errors.Is(err, aiconnect.ErrUnavailable), errors.Is(err, aiconnect.ErrEndpointMissing):
+		return http.StatusBadGateway
+	default:
+		return http.StatusInternalServerError
+	}
+}
+
+func writeError(w http.ResponseWriter, err error) {
+	writeJSON(w, statusFor(err), map[string]any{"error": aiconnect.Redact(err.Error())})
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}

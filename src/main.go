@@ -8,7 +8,7 @@ import (
 	"os"
 	"strconv"
 
-	"cos/runtime"
+	"COS-Cybersecurity/src/runtime"
 )
 
 type ThreatPayload struct {

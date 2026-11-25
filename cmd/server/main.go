@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
 	"strings"
 
 	firebase "firebase.google.com/go/v4"
@@ -38,12 +39,23 @@ type FirebaseServer struct {
 func main() {
 	ctx := context.Background()
 
-	config := &firebase.Config{
-		ProjectID:   "brain-isi-legion",
-		DatabaseURL: "https://brain-isi-legion-default-rtdb.firebaseio.com",
+	// Deployment identity and credentials come from the environment so no
+	// target project is baked into source. The fallbacks preserve the values
+	// that were previously hardcoded, for existing deployments.
+	projectID := envOrDefault("FIREBASE_PROJECT_ID", "brain-isi-legion")
+	databaseURL := envOrDefault("FIREBASE_DATABASE_URL", "https://brain-isi-legion-default-rtdb.firebaseio.com")
+	credentialPath := envOrDefault("FIREBASE_SERVICE_ACCOUNT_KEY", "serviceAccountKey.json")
+
+	if _, statErr := os.Stat(credentialPath); statErr != nil {
+		log.Fatalf("Critical: Firebase service account key not found at %q (set FIREBASE_SERVICE_ACCOUNT_KEY): %v", credentialPath, statErr)
 	}
 
-	opt := option.WithCredentialsFile("serviceAccountKey.json")
+	config := &firebase.Config{
+		ProjectID:   projectID,
+		DatabaseURL: databaseURL,
+	}
+
+	opt := option.WithCredentialsFile(credentialPath)
 	app, err := firebase.NewApp(ctx, config, opt)
 	if err != nil {
 		log.Fatalf("Critical: Failed to initialize Firebase App: %v", err)
@@ -77,6 +89,14 @@ func main() {
 	log.Fatal(http.ListenAndServe(":8080", nil))
 }
 
+// envOrDefault returns the environment value for key, or fallback when unset.
+func envOrDefault(key, fallback string) string {
+	if value := os.Getenv(key); value != "" {
+		return value
+	}
+	return fallback
+}
+
 func (s *FirebaseServer) authenticateRequest(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -91,8 +111,11 @@ func (s *FirebaseServer) authenticateRequest(next http.HandlerFunc) http.Handler
 		idToken := strings.TrimPrefix(authHeader, "Bearer ")
 		token, err := s.authClient.VerifyIDToken(r.Context(), idToken)
 		if err != nil {
+			// Log the verifier detail server-side only; returning it would leak
+			// token internals to unauthenticated callers.
+			log.Printf("Auth failure: ID token rejected: %v", err)
 			w.WriteHeader(http.StatusUnauthorized)
-			json.NewEncoder(w).Encode(SystemStatusResponse{Status: "REJECTED", ErrorMessage: fmt.Sprintf("Cryptographic token verification failed: %v", err)})
+			json.NewEncoder(w).Encode(SystemStatusResponse{Status: "REJECTED", ErrorMessage: "Cryptographic token verification failed"})
 			return
 		}
 

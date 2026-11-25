@@ -7,40 +7,85 @@ on:
   pull_request:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
 
-  build:
-    name: Build COS-Cybersecurity + COS-QVM
+  go-kernel:
+    name: Go kernel
     runs-on: ubuntu-latest
-
     steps:
       - uses: actions/checkout@v4
+
+      - name: Scan for committed credentials
+        run: bash scripts/scan-secrets.sh
 
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.26"
+          go-version: "1.22"
+          cache: true
 
-      - name: Build COS-Cybersecurity
-        run: |
-          cd COS-Cybersecurity
-          go build ./...
+      - name: Vet
+        run: go vet ./...
 
-      - name: Build COS-QVM
-        run: |
-          cd COS-QVM
-          go build ./...
+      - name: Test
+        run: go test ./...
 
-      - name: Package COS Release
+      - name: Build
+        run: go build ./...
+
+      - name: Build launcher binary
         run: |
+          set -euo pipefail
           mkdir -p dist
-          cp -r COS-Cybersecurity/bin dist/ || true
-          cp -r COS-QVM/bin dist/ || true
+          go build -trimpath -ldflags="-s -w" -o dist/cos-runtime ./src/launcher
 
-      - name: Upload build artifacts
+      - name: Upload runtime
         uses: actions/upload-artifact@v4
         with:
-          name: cos-build
-          path: dist/
+          name: cos-runtime
+          path: dist/cos-runtime
+          if-no-files-found: error
+
+  qvm:
+    name: Rust QVM
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Test
+        working-directory: quantum
+        run: cargo test --workspace --features test-utils
+
+      - name: Build release
+        working-directory: quantum
+        run: cargo build --release --workspace
+
+      - name: Smoke test engine
+        working-directory: quantum
+        run: ./target/release/cos-qvm quantum bell --qubits 2 --shots 1000 --seed 1337
+
+  web-console:
+    name: Web console
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build
+        run: npm run build

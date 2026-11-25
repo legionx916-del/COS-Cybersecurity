@@ -1,13 +1,6 @@
 package providers
 
-import "fmt"
+// The local swarm is reachable over a loopback A2A endpoint when one is
+// configured; it has no implicit local inference interface.
 
-type swarmLocalProvider struct{}
-
-func NewSwarmLocalProvider() Provider { return &swarmLocalProvider{} }
-
-func (p *swarmLocalProvider) Name() string { return "swarm-local" }
-
-func (p *swarmLocalProvider) Execute(prompt string) (string, error) {
-	return fmt.Sprintf("[SwarmLocal] %s", prompt), nil
-}
+func NewSwarmLocalProvider() Provider { return newEngineProvider(Default(), "swarm-local") }

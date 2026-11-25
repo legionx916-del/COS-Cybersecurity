@@ -1,11 +1,41 @@
+# ---- Secrets: never commit ----
+.env
+.env.*
+!.env.example
+serviceAccountKey.json
+service-account*.json
+*serviceAccount*.json
+*.pem
+*.key
+*.p12
+*.jks
+local.properties
+
+# ---- Local runtime state: encrypted credentials and keys ----
+data/
+*.enc.json
+
+# ---- Build output / dependencies (regenerable) ----
+node_modules/
+.next/
+out/
+dist/
+target/
+build/
+.gradle/
+*.tsbuildinfo
+vendor/
+
+# ---- Compiled artifacts ----
 *.exe
 *.dll
 *.so
 *.dylib
-vendor/
-.env
 __pycache__/
 *.pyc
 
 # No Python — real COS is Go
 *.py
+
+# ---- Delivery output ----
+artifacts/

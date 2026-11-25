@@ -6,111 +6,109 @@ on:
     types: [created]
 
 permissions:
-  contents: write
-  id-token: write
-  attestations: write
+  contents: read
 
 jobs:
 
   build:
-    name: Build COS-Cybersecurity
+    name: Build and verify release artifacts
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
 
     steps:
-
       - name: Checkout repository
         uses: actions/checkout@v4
 
-
       ########################################
-      # GO SECURITY RUNTIME BUILD
+      # GO SECURITY RUNTIME
       ########################################
 
-      - name: Setup Go
+      - name: Set up Go
         uses: actions/setup-go@v5
         with:
           go-version: "1.22"
+          cache: true
 
-      - name: Build COS Go Runtime
+      - name: Verify and build Go runtime
         run: |
+          set -euo pipefail
+          go vet ./...
+          go test ./...
           mkdir -p dist
-
-          go build \
-            -trimpath \
-            -ldflags="-s -w" \
-            -o dist/cos-runtime \
-            ./src/launcher
-
+          go build -trimpath -ldflags="-s -w" -o dist/cos-runtime ./src/launcher
 
       ########################################
-      # RUST QUANTUM ENGINE BUILD
+      # RUST QUANTUM ENGINE
       ########################################
 
-      - name: Setup Rust
+      - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Build Quantum Virtual Machine
+      - name: Verify and build quantum virtual machine
         working-directory: quantum
         run: |
-          cargo build --release
-
+          set -euo pipefail
+          cargo test --workspace --features test-utils
+          cargo build --release --workspace
           cp target/release/cos-qvm ../dist/cos-qvm
 
-
       ########################################
-      # TYPESCRIPT SERVICES BUILD
+      # OPERATOR CONSOLE
       ########################################
 
-      - name: Setup Node.js
+      - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: "22"
+          cache: npm
 
-      - name: Install Node dependencies
+      - name: Verify and build web console
         run: |
-          npm install
-
-      - name: Build TypeScript components
-        run: |
-          npm run build || true
-
+          set -euo pipefail
+          npm ci
+          npm run typecheck
+          npm run build
 
       ########################################
-      # PYTHON SANDBOX VALIDATION
+      # PACKAGE
       ########################################
 
-      - name: Setup Python
-        uses: actions/setup-python@v5
+      - name: Package release bundle
+        run: |
+          set -euo pipefail
+          tar -czf "dist/cos-cybersecurity-${GITHUB_REF_NAME}.tar.gz" -C dist cos-runtime cos-qvm
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v1
         with:
-          python-version: "3.12"
+          subject-path: "dist/*"
 
-      - name: Validate Python modules
-        run: |
-          python -m compileall sandbox || true
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: cos-release
+          path: dist/
+          if-no-files-found: error
 
+  publish:
+    name: Publish release assets
+    needs: build
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
-      ########################################
-      # CREATE RELEASE PACKAGE
-      ########################################
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: cos-release
+          path: dist
 
-      - name: Package COS Release
-        run: |
-
-          tar \
-          --exclude=".git" \
-          --exclude="target" \
-          --exclude="node_modules" \
-          -czvf \
-          dist/cos-cybersecurity-${{ github.ref_name }}.tar.gz \
-          dist/
-
-
-      ########################################
-      # UPLOAD RELEASE FILES
-      ########################################
-
-      - name: Upload Release Assets
-        if: github.event_name == 'release'
+      - name: Upload release assets
         uses: softprops/action-gh-release@v2
         with:
           files: |
@@ -119,25 +117,3 @@ jobs:
             dist/*.tar.gz
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-
-
-  ########################################
-  # SLSA LEVEL 3 PROVENANCE
-  ########################################
-
-  provenance:
-
-    needs: build
-
-    name: Generate SLSA Provenance
-
-    permissions:
-      id-token: write
-      contents: write
-      attestations: write
-
-    uses: slsa-framework/slsa-github-generator/.github/workflows/generic_slsa3.yml@v2.0.0
-
-    with:
-      upload-assets: true

@@ -1,62 +1,14 @@
 package providers
 
-import "fmt"
+// Desktop and CLI assistants. ISI does not scrape these applications or reuse
+// their sessions; the engine reports them as UNSUPPORTED unless the vendor
+// publishes a local interface the operator can point a profile at.
 
-type cursorProvider struct{}
-type geminiProvider struct{}
-type copilotProvider struct{}
-type kimiProvider struct{}
-type hermesProvider struct{}
-type claudeCodeProvider struct{}
-type codexProvider struct{}
-type openCodeProvider struct{}
-
-func NewCursorProvider() Provider     { return &cursorProvider{} }
-func NewGeminiProvider() Provider     { return &geminiProvider{} }
-func NewCopilotProvider() Provider    { return &copilotProvider{} }
-func NewKimiProvider() Provider       { return &kimiProvider{} }
-func NewHermesProvider() Provider     { return &hermesProvider{} }
-func NewClaudeCodeProvider() Provider { return &claudeCodeProvider{} }
-func NewCodexProvider() Provider      { return &codexProvider{} }
-func NewOpenCodeProvider() Provider   { return &openCodeProvider{} }
-
-func (p *cursorProvider) Name() string     { return "cursor" }
-func (p *geminiProvider) Name() string     { return "gemini" }
-func (p *copilotProvider) Name() string    { return "copilot" }
-func (p *kimiProvider) Name() string       { return "kimi" }
-func (p *hermesProvider) Name() string     { return "hermes" }
-func (p *claudeCodeProvider) Name() string { return "claude-code" }
-func (p *codexProvider) Name() string      { return "codex" }
-func (p *openCodeProvider) Name() string   { return "opencode" }
-
-func (p *cursorProvider) Execute(prompt string) (string, error) {
-	return fmt.Sprintf("[Cursor] %s", prompt), nil
-}
-
-func (p *geminiProvider) Execute(prompt string) (string, error) {
-	return fmt.Sprintf("[Gemini] %s", prompt), nil
-}
-
-func (p *copilotProvider) Execute(prompt string) (string, error) {
-	return fmt.Sprintf("[Copilot] %s", prompt), nil
-}
-
-func (p *kimiProvider) Execute(prompt string) (string, error) {
-	return fmt.Sprintf("[Kimi] %s", prompt), nil
-}
-
-func (p *hermesProvider) Execute(prompt string) (string, error) {
-	return fmt.Sprintf("[Hermes] %s", prompt), nil
-}
-
-func (p *claudeCodeProvider) Execute(prompt string) (string, error) {
-	return fmt.Sprintf("[ClaudeCode] %s", prompt), nil
-}
-
-func (p *codexProvider) Execute(prompt string) (string, error) {
-	return fmt.Sprintf("[Codex] %s", prompt), nil
-}
-
-func (p *openCodeProvider) Execute(prompt string) (string, error) {
-	return fmt.Sprintf("[OpenCode] %s", prompt), nil
-}
+func NewCursorProvider() Provider     { return newEngineProvider(Default(), "cursor") }
+func NewGeminiProvider() Provider     { return newEngineProvider(Default(), "gemini") }
+func NewCopilotProvider() Provider    { return newEngineProvider(Default(), "copilot") }
+func NewKimiProvider() Provider       { return newEngineProvider(Default(), "kimi") }
+func NewHermesProvider() Provider     { return newEngineProvider(Default(), "hermes") }
+func NewClaudeCodeProvider() Provider { return newEngineProvider(Default(), "claude-code") }
+func NewCodexProvider() Provider      { return newEngineProvider(Default(), "codex") }
+func NewOpenCodeProvider() Provider   { return newEngineProvider(Default(), "opencode") }

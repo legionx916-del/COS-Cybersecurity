@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"log"
 	"net/http"
+	"os"
 )
 
 type Proposal struct {
@@ -19,7 +21,25 @@ type Response struct {
 	Trace     string `json:"trace,omitempty"`
 }
 
-var secretKey = []byte("REDACTED_HMAC_KEY_ROTATED_2026_11_25")
+// secretKeyEnv names the variable holding the trusted HMAC key. The previous
+// implementation compiled a literal key into the binary, which meant anyone
+// with the repository could forge signed changesets.
+const secretKeyEnv = "COS_CORE_HMAC_SECRET"
+
+const minSecretKeyBytes = 32
+
+var secretKey = loadSecretKey()
+
+func loadSecretKey() []byte {
+	key := os.Getenv(secretKeyEnv)
+	if key == "" {
+		log.Fatalf("Critical: %s is not set; refusing to start with an unauthenticated signing key", secretKeyEnv)
+	}
+	if len(key) < minSecretKeyBytes {
+		log.Fatalf("Critical: %s must be at least %d bytes", secretKeyEnv, minSecretKeyBytes)
+	}
+	return []byte(key)
+}
 
 func generateSignature(payload []byte) string {
 	mac := hmac.New(sha256.New, secretKey)
@@ -68,6 +88,16 @@ func handleProposal(w http.ResponseWriter, r *http.Request) {
 }
 
 func main() {
-	http.HandleFunc("/core/validate/proposal", handleProposal)
-	http.ListenAndServe(":8081", nil)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/core/validate/proposal", handleProposal)
+
+	addr := ":8081"
+	if port := os.Getenv("PORT"); port != "" {
+		addr = ":" + port
+	}
+
+	log.Printf("core-cos governance service listening on %s", addr)
+	if err := http.ListenAndServe(addr, mux); err != nil {
+		log.Fatalf("Critical: governance listener failed: %v", err)
+	}
 }

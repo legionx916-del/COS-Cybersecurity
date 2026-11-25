@@ -53,8 +53,8 @@ func (cs *CoreSystem) Boot() error {
     log.Println("Verifying formal constitutional checks...")
     _, _ = pfvs.VerifyQuantumResult("STUB_VAL", "INIT_METADATA")
 
-    log.Println("Establishing secure cloud link tunnel parameters...")
-    securechannel.Open("google.willow.quantum.api.internal:443")
+    log.Println("Invoking secure channel stub (no external session is opened)...")
+    securechannel.Open("cos.local.mesh:443")
 
     log.Println("Executing binary frame serialization and packet distribution testing...")
     packetrouter.Route("TX-FRAME-9001")
