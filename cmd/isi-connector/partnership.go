@@ -32,6 +32,10 @@ func (s *server) registerPartnership(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/partnership/suppressions", s.handleOutreachAddSuppression)
 	mux.HandleFunc("GET /v1/partnership/analytics", s.handleOutreachAnalytics)
 	mux.HandleFunc("GET /v1/partnership/audit", s.handleOutreachAudit)
+
+	// Business development and relationship intelligence extend this module on
+	// the same connector, store and approval gate.
+	s.registerBusinessDevelopment(mux)
 }
 
 func (s *server) outreachReady(w http.ResponseWriter) bool {
@@ -379,6 +383,8 @@ func outreachStatus(err error) int {
 		return http.StatusNotFound
 	case errors.Is(err, partnership.ErrApprovalRequired), errors.Is(err, partnership.ErrDuplicateOutreach), errors.Is(err, partnership.ErrSuppressed):
 		return http.StatusConflict
+	case errors.Is(err, partnership.ErrInsufficientData):
+		return http.StatusUnprocessableEntity
 	case errors.Is(err, partnership.ErrLimitReached):
 		return http.StatusTooManyRequests
 	case errors.Is(err, partnership.ErrAuthFailed):

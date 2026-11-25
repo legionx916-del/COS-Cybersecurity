@@ -23,6 +23,15 @@ type state struct {
 	Accounts      map[string]EmailAccount `json:"accounts"`
 	Suppressions  []Suppression           `json:"suppressions"`
 	Audit         []AuditEntry            `json:"audit"`
+
+	// Business-development layer. These fields are additive: an existing store
+	// written before this layer simply loads with them empty, so no migration
+	// and no rewrite of saved records is needed.
+	Thesis    *Thesis       `json:"thesis,omitempty"`
+	Deals     []Deal        `json:"deals,omitempty"`
+	Proposals []Proposal    `json:"proposals,omitempty"`
+	Campaigns []Campaign    `json:"campaigns,omitempty"`
+	Raise     *RaiseProfile `json:"raise,omitempty"`
 }
 
 // Store persists partnership records. Update is transactional: if fn returns an

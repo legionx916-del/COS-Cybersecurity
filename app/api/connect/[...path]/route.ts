@@ -84,6 +84,10 @@ export async function PATCH(request: Request, context: Context) {
   return forward(request, context, 'PATCH');
 }
 
+export async function PUT(request: Request, context: Context) {
+  return forward(request, context, 'PUT');
+}
+
 export async function DELETE(request: Request, context: Context) {
   return forward(request, context, 'DELETE');
 }

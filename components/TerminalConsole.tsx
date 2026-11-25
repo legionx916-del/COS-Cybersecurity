@@ -180,6 +180,12 @@ export default function TerminalConsole() {
           >
             Partnerships →
           </Link>
+          <Link
+            href="/business-development"
+            className="text-cyan-400 hover:text-cyan-200 font-bold uppercase tracking-wider"
+          >
+            BD intelligence →
+          </Link>
           <div className="text-cyan-600 font-bold">
             {engineReady ? `POLICY ${probe?.policy ?? '—'}` : 'NO ENGINE BINARY'}
           </div>

@@ -483,6 +483,12 @@ export default function OutreachPanel() {
           >
             Refresh
           </button>
+          <Link
+            href="/business-development"
+            className="rounded border border-emerald-800 px-3 py-1 text-emerald-400 hover:border-emerald-500"
+          >
+            BD intelligence
+          </Link>
           <Link href="/connect" className="rounded border border-cyan-800 px-3 py-1 text-cyan-400 hover:border-cyan-500">
             AI connections
           </Link>

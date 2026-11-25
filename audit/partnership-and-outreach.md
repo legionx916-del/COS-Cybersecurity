@@ -283,3 +283,15 @@ Removing `runtime/partnership`, `cmd/isi-connector/partnership.go`,
 console to their previous behaviour; no existing file's behaviour depends on the
 module. The data file `data/partnership.enc.json` is local state and is never
 committed.
+
+---
+
+## 12. Business development layer
+
+Checkpoint `bd-intelligence-v1` adds thesis matching, deal planning, pipeline
+forecasting, follow-ups, proposals, a raise profile and approval-gated campaigns
+on top of this module, without changing any route, record or adapter described
+above. The new store sections are optional, so an existing
+`data/partnership.enc.json` loads with them empty. See
+`audit/business-development.md` for the method, the guarantees and the
+verification log. `partnership-v1` remains the rollback point.
