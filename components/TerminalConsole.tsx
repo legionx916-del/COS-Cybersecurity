@@ -174,6 +174,12 @@ export default function TerminalConsole() {
           >
             AI connections →
           </Link>
+          <Link
+            href="/partnership"
+            className="text-emerald-500 hover:text-emerald-300 font-bold uppercase tracking-wider"
+          >
+            Partnerships →
+          </Link>
           <div className="text-cyan-600 font-bold">
             {engineReady ? `POLICY ${probe?.policy ?? '—'}` : 'NO ENGINE BINARY'}
           </div>

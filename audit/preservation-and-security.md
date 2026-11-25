@@ -292,3 +292,24 @@ must disappear immediately, ask GitHub Support to garbage-collect the repository
 write them down again). It fails on credential-shaped strings and on hard-coded
 credential assignments in the working tree, and its history mode takes the
 values from `REVOKED_LITERALS` so they never enter the repository.
+
+### 3.5 Completion status against the owner's criteria
+
+Checked 2026-11-25. "Done" means verified in this workspace. A locally cleaned
+history is **not** a cleaned remote, and the table says so explicitly.
+
+| Criterion | Status | Evidence |
+| --- | --- | --- |
+| Both leaked project credentials rotated at their issuing services | **Done for project-issued secrets** | `COS_CORE_HMAC_SECRET` and `COS_ADMIN_SIGNATURE` are freshly generated, stored in `0600` `.env`, and the old values are rejected by any deployment loading it. The signing code exits when either is unset. The Firebase service-account key is **not** revoked: only the Google Cloud owner can delete it, so treat it as valid until then. |
+| New credentials stored outside Git | **Done** | `.env` is untracked and ignored; `scripts/scan-secrets.sh` finds no credential-shaped literal in the working tree. |
+| `.env` excluded through `.gitignore` | **Done** | `.gitignore` line 2 (`.env`), line 3 (`.env.*`), with `.env.example` re-included. |
+| Git history rewritten and independently scanned | **Done locally** | Both literals replaced across every reachable commit; `git log --all -S` returns 0 matches; `clean-history.bundle` is the rewritten history. |
+| Clean-history branch verified locally | **Done** | `git bundle verify artifacts/security/clean-history.bundle`; the working branch is built on the rewritten ancestry (`9a55ff0` → `b291782` → `37bdc46`). |
+| Remote history replacement completed by an authorized maintainer | **NOT DONE** | This workspace has no push credential and the managed push path is non-fast-forward only. `origin/main` still serves `81cc4f1`, which contains both old literals. The exact force-push sequence is §3.3. |
+| Old credentials confirmed revoked | **Locally yes, remotely no** | The project no longer accepts the old values, but the old strings are still readable on the public branch. Until the force-push lands and GitHub garbage-collects unreachable objects, assume both are compromised. The Firebase key remains valid until deleted in IAM. |
+
+**What this means:** the security work is complete on the machine and
+intentionally incomplete on the remote. The only remaining steps require the
+repository owner's push credential and Google Cloud access; no agent running
+here can perform them. Do not describe the repository as clean until the
+verification clone in §3.3 step 4 returns zero matches.

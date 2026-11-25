@@ -21,13 +21,16 @@ import (
 	"time"
 
 	"COS-Cybersecurity/runtime/aiconnect"
+	"COS-Cybersecurity/runtime/partnership"
 )
 
 const minTokenBytes = 16
 
 type server struct {
-	engine *aiconnect.Engine
-	token  string
+	engine      *aiconnect.Engine
+	outreach    *partnership.Service
+	outreachErr error
+	token       string
 }
 
 func main() {
@@ -55,7 +58,28 @@ func main() {
 	}
 
 	engine := aiconnect.NewEngine(aiconnect.WithStore(store), aiconnect.WithConfigStore(configs))
-	srv := &server{engine: engine, token: token}
+
+	// The partnership module is mounted on the same connector. A corrupt or
+	// unreadable store disables only this module: the AI connections keep working
+	// and the partnership routes answer 503 with the real reason instead of
+	// silently losing records.
+	partnershipPath := envOr("ISI_PARTNERSHIP_STORE", filepath.Join("data", "partnership.enc.json"))
+	var (
+		outreach    *partnership.Service
+		outreachErr error
+	)
+	outreachStore, storeErr := partnership.NewEncryptedStore(partnershipPath, key)
+	if storeErr != nil {
+		outreachErr = storeErr
+		log.Printf("Warning: partnership module disabled: %v", storeErr)
+	} else {
+		outreach = partnership.NewService(
+			partnership.WithStore(outreachStore),
+			partnership.WithReasoner(partnership.NewEngineReasoner(engine)),
+		)
+	}
+
+	srv := &server{engine: engine, outreach: outreach, outreachErr: outreachErr, token: token}
 
 	addr := envOr("ISI_CONNECTOR_ADDR", "127.0.0.1") + ":" + envOr("ISI_CONNECTOR_PORT", "8610")
 	httpServer := &http.Server{
@@ -68,8 +92,8 @@ func main() {
 	}
 
 	health := engine.Health()
-	log.Printf("ISI connector listening on %s (%d profiles, %d ready, credential store %s, config %s)",
-		addr, health.Total, health.Ready, storePath, configPath)
+	log.Printf("ISI connector listening on %s (%d profiles, %d ready, credential store %s, config %s, partnership store %s)",
+		addr, health.Total, health.Ready, storePath, configPath, partnershipPath)
 
 	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("Fatal: connector listener failed: %v", err)
@@ -102,6 +126,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("POST /v1/discover", s.handleDiscover)
 	mux.HandleFunc("POST /v1/orchestrate", s.handleOrchestrate)
 	mux.HandleFunc("GET /v1/profiles/{id}/diagnostics", s.handleDiagnostics)
+	s.registerPartnership(mux)
 	return s.requireToken(mux)
 }
 
