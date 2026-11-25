@@ -207,3 +207,31 @@ bash scripts/scan-secrets.sh
   in `.env` (0600, gitignored); the rewritten history and clean bundle contain
   zero matches for the revoked values; `origin/main` still serves the old commit
   until an owner force-push, because this workspace has no push credentials.
+
+## 8. Checkpoint
+
+Tag `ecosystem-v1` on branch `freebuff/6ea46b795a354e6baa8f9cb1`, on top of the
+rewritten `9a55ff0` (which itself carries `post-repair-validated`).
+
+`artifacts/release/` was rebuilt from this tree:
+
+| File | SHA-256 |
+| --- | --- |
+| `cos-qvm` | `835799ca13948e09fc0de6544804220a85af1ddb1179c65351f825a2f756f206` |
+| `cos-runtime` | `79aabc9263a0fdc45420cadbef10b2aaf6bf49ca1a1e8210df6b46d80e39b1c5` |
+| `isi-connector` | `b486937b66c1f03e83348297123f67a41194043343a0cc7753f60bb10644fc8f` |
+| source archive | see `artifacts/release/SHA256SUMS` (regenerated with the tag) |
+
+Verify:
+
+```bash
+cd artifacts/release && sha256sum -c SHA256SUMS
+git tag -v ecosystem-v1   # or: git show --stat ecosystem-v1
+```
+
+`cos-qvm --version` reports `COS-QVM 0.4.0 / Policy: COS-PQC-0.2`. The other two
+are services and exit without a token by design (fail closed).
+
+Publishing this checkpoint to GitHub still requires an owner force-push (see
+`preservation-and-security.md` §3.3): the workspace has no push credentials, and
+`origin/main` continues to serve the pre-rotation history until that happens.
