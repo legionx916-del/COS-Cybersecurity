@@ -23,9 +23,23 @@ func (s *server) identityReady(w http.ResponseWriter) bool {
 	return false
 }
 
+// consoleHeader marks a request that came from the Omnibot Buddy console. Console
+// requests never fall back to the shared connector token: the token stays a
+// machine credential for CLI and scripts, while the application uses sessions.
+const consoleHeader = "X-ISI-Console"
+
+// identityExempt lists the routes that must work before a session exists.
+func identityExempt(path string) bool {
+	switch path {
+	case "/v1/health", "/v1/auth/status", "/v1/auth/login", "/v1/auth/bootstrap", "/v1/auth/logout":
+		return true
+	}
+	return false
+}
+
 // principal resolves the caller. A session token wins; otherwise the shared
 // connector token is treated as the break-glass legacy principal unless
-// ISI_REQUIRE_SESSION is set.
+// ISI_REQUIRE_SESSION is set or the request came from the console.
 func (s *server) principal(r *http.Request) (identity.Principal, bool) {
 	token := strings.TrimSpace(r.Header.Get("X-ISI-Session"))
 	if token == "" {
@@ -44,7 +58,7 @@ func (s *server) principal(r *http.Request) (identity.Principal, bool) {
 		}
 		return principal, true
 	}
-	if s.requireSession {
+	if s.requireSession || r.Header.Get(consoleHeader) == "1" {
 		return identity.Principal{}, false
 	}
 	return identity.Principal{Legacy: true}, true
@@ -98,20 +112,28 @@ func requiredPermission(method, path string) identity.Permission {
 	}
 }
 
-// requireIdentity authorizes the business routes. Profile and execution routes
-// keep their existing connector-token behaviour.
+// requireIdentity authorizes every route except the ones needed to sign in. The
+// workspace-scoped business routes get per-workspace roles; installation routes
+// (profiles, execution, preservation) need only an authenticated caller.
 func (s *server) requireIdentity(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		workspace, scoped := workspaceFromPath(r.URL.Path)
-		if !scoped {
+		if identityExempt(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}
+		workspace, scoped := workspaceFromPath(r.URL.Path)
 		principal, ok := s.principal(r)
 		if !ok {
 			writeJSON(w, http.StatusUnauthorized, map[string]any{
-				"error": "authentication required: send X-ISI-Session with a session token from POST /v1/auth/login",
+				"error": "authentication required: sign in to Omnibot Buddy or send X-ISI-Session with a session token",
+				"code":  "session_required",
 			})
+			return
+		}
+		if !scoped {
+			// Installation-level routes: any signed-in user may read them and run a
+			// profile check. No tenant record is reachable from here.
+			next.ServeHTTP(w, r)
 			return
 		}
 		if workspace == "" {
@@ -140,6 +162,7 @@ func (s *server) requireIdentity(next http.Handler) http.Handler {
 }
 
 func (s *server) registerIdentity(mux *http.ServeMux) {
+	mux.HandleFunc("GET /v1/auth/status", s.handleAuthStatus)
 	mux.HandleFunc("POST /v1/auth/bootstrap", s.handleAuthBootstrap)
 	mux.HandleFunc("POST /v1/auth/login", s.handleAuthLogin)
 	mux.HandleFunc("POST /v1/auth/logout", s.handleAuthLogout)
@@ -156,7 +179,35 @@ func (s *server) registerIdentity(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH /v1/workspaces/{ws}/members/{user_id}", s.handleWorkspaceSetRole)
 	mux.HandleFunc("DELETE /v1/workspaces/{ws}/members/{user_id}", s.handleWorkspaceRemoveMember)
 	mux.HandleFunc("GET /v1/workspaces/{ws}/invitations", s.handleWorkspaceInvitations)
+	mux.HandleFunc("GET /v1/preservation/status", s.handlePreservationStatus)
 	mux.HandleFunc("POST /v1/workspaces/{ws}/rotate-key", s.handleWorkspaceRotateKey)
+}
+
+// handleAuthStatus tells the sign-in screen whether it should offer first-owner
+// creation. It returns no account data.
+func (s *server) handleAuthStatus(w http.ResponseWriter, _ *http.Request) {
+	if s.identity == nil {
+		reason := "the identity store is unavailable"
+		if s.identityErr != nil {
+			reason = reason + ": " + s.identityErr.Error()
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"identity_available":  false,
+			"bootstrap_available": false,
+			"detail":              reason,
+		})
+		return
+	}
+	hasUsers, err := s.identity.HasUsers()
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"identity_available":  true,
+		"bootstrap_available": !hasUsers,
+		"require_session":     s.requireSession,
+	})
 }
 
 func (s *server) handleAuthBootstrap(w http.ResponseWriter, r *http.Request) {

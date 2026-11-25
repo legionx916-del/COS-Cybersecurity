@@ -41,10 +41,14 @@ func newAPIHarness(t *testing.T) *apiHarness {
 		t.Fatalf("default service: %v", err)
 	}
 	srv := &server{
-		outreach:   defaultService,
-		workspaces: registry,
-		identity:   identityService,
-		token:      "test-connector-token-0001",
+		outreach:        defaultService,
+		workspaces:      registry,
+		identity:        identityService,
+		token:           "test-connector-token-0001",
+		masterKey:       key,
+		identityPath:    filepath.Join(dir, "identity.enc.json"),
+		partnershipPath: filepath.Join(dir, "default", "partnership.enc.json"),
+		workspaceDir:    filepath.Join(dir, "workspaces"),
 	}
 	return &apiHarness{handler: srv.routes(), token: srv.token}
 }
@@ -238,13 +242,57 @@ func TestRequireSessionDisablesTheLegacyPath(t *testing.T) {
 	if recorder.Code != http.StatusUnauthorized {
 		t.Fatalf("legacy token with ISI_REQUIRE_SESSION: status %d, want 401", recorder.Code)
 	}
-	// Profile routes are not part of the identity gate.
+	// Installation routes need a caller too: the shared token is no longer an
+	// application identity.
 	request = httptest.NewRequest(http.MethodGet, "/v1/protocols", nil)
 	request.Header.Set("X-ISI-Token", h.token)
 	recorder = httptest.NewRecorder()
 	handler.ServeHTTP(recorder, request)
-	if recorder.Code == http.StatusUnauthorized {
-		t.Fatalf("profile route was blocked by the identity gate: %d", recorder.Code)
+	if recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("profile route with the shared token: status %d, want 401", recorder.Code)
+	}
+	// The sign-in screen itself works without a session.
+	request = httptest.NewRequest(http.MethodGet, "/v1/auth/status", nil)
+	request.Header.Set("X-ISI-Token", h.token)
+	recorder = httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("auth status: status %d, want 200", recorder.Code)
+	}
+	if body := recorder.Body.String(); !strings.Contains(body, "identity_available") {
+		t.Fatalf("auth status body: %s", body)
+	}
+	if status, _ := h.do(t, http.MethodGet, "/v1/preservation/status", "", ""); status != http.StatusOK {
+		t.Fatalf("preservation status with the machine token: status %d", status)
+	}
+}
+
+// TestConsoleRequestsCannotFallBackToTheSharedToken is the invariant that lets
+// the console retire the token: browser-originated requests always need a session.
+func TestConsoleRequestsCannotFallBackToTheSharedToken(t *testing.T) {
+	h := newAPIHarness(t)
+	request := httptest.NewRequest(http.MethodGet, "/v1/partnership/opportunities", nil)
+	request.Header.Set("X-ISI-Token", h.token)
+	request.Header.Set("X-ISI-Console", "1")
+	recorder := httptest.NewRecorder()
+	h.handler.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("console request without a session: status %d, want 401", recorder.Code)
+	}
+
+	// A real session still works with the same header.
+	if status, _ := h.do(t, http.MethodPost, "/v1/auth/bootstrap", "", `{"email":"owner@console.example","name":"Owner","password":"console owner password"}`); status != http.StatusCreated {
+		t.Fatalf("bootstrap: status %d", status)
+	}
+	session := h.login(t, "owner@console.example", "console owner password")
+	request = httptest.NewRequest(http.MethodGet, "/v1/partnership/opportunities", nil)
+	request.Header.Set("X-ISI-Token", h.token)
+	request.Header.Set("X-ISI-Console", "1")
+	request.Header.Set("X-ISI-Session", session)
+	recorder = httptest.NewRecorder()
+	h.handler.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("console request with a session: status %d, want 200", recorder.Code)
 	}
 }
 

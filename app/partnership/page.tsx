@@ -1,5 +1,5 @@
 import type { Metadata } from 'next';
-import OutreachPanel from '@/components/OutreachPanel';
+import { OutreachWorkspace } from '@/components/ShellPages';
 
 export const metadata: Metadata = {
   title: 'ISI — Partnership & Outreach Intelligence',
@@ -11,7 +11,7 @@ export const dynamic = 'force-dynamic';
 export default function PartnershipPage() {
   return (
     <main className="min-h-dvh w-full bg-black">
-      <OutreachPanel />
+      <OutreachWorkspace />
     </main>
   );
 }

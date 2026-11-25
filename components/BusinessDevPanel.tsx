@@ -814,8 +814,8 @@ export default function BusinessDevPanel({ initialWorkspace = '' }: { initialWor
           {busy === 'workspace' ? 'Creating…' : 'Create workspace'}
         </button>
         <span className="text-[10px] leading-relaxed text-zinc-600">
-          Every workspace has its own encrypted records, mailbox authorizations and audit trail. The outreach page
-          (/partnership) always operates the default workspace.
+          Every workspace has its own encrypted records, mailbox authorizations and audit trail. Switching the workspace
+          in the top bar carries across outreach, business development and the command center.
         </span>
       </section>
 

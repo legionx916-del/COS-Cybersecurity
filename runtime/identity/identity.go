@@ -552,7 +552,7 @@ func (s *Service) Login(email, password, label string) (SessionView, string, err
 	}
 	s.clearFailures(email)
 
-	token, err := randomToken()
+	token, err := randomToken(sessionTokenPrefix)
 	if err != nil {
 		return SessionView{}, "", err
 	}
@@ -745,7 +745,7 @@ func (s *Service) Invite(actor Principal, workspaceID, email string, role Role) 
 		// Allowed, but it must be an explicit act by a real user.
 		return InvitationView{}, "", fmt.Errorf("%w: the shared connector token cannot mint workspace owners", ErrForbidden)
 	}
-	token, err := randomToken()
+	token, err := randomToken(invitationTokenPrefix)
 	if err != nil {
 		return InvitationView{}, "", err
 	}
@@ -1183,16 +1183,19 @@ func pbkdf2SHA256(password, salt []byte, iterations, keyLen int) []byte {
 	return out[:keyLen]
 }
 
-// sessionTokenPrefix distinguishes session tokens from the shared connector
-// token, so a request can never be mistaken for a different credential type.
-const sessionTokenPrefix = "isi_ses_"
+// Token prefixes keep credential types distinguishable, so a request can never
+// be mistaken for a different kind of credential. Only the SHA-256 is stored.
+const (
+	sessionTokenPrefix    = "isi_ses_"
+	invitationTokenPrefix = "isi_inv_"
+)
 
-func randomToken() (string, error) {
+func randomToken(prefix string) (string, error) {
 	buf := make([]byte, 32)
 	if _, err := rand.Read(buf); err != nil {
 		return "", err
 	}
-	return sessionTokenPrefix + hex.EncodeToString(buf), nil
+	return prefix + hex.EncodeToString(buf), nil
 }
 
 func hashToken(token string) string {

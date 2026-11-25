@@ -1,9 +1,7 @@
-import TerminalConsole from '@/components/TerminalConsole';
+import { redirect } from 'next/navigation';
 
+// The command center is the front door of the application. The lower-level
+// execution console moved to /console and keeps working for operators.
 export default function Home() {
-  return (
-    <main className="min-h-screen w-full bg-black flex flex-col">
-      <TerminalConsole />
-    </main>
-  );
+  redirect('/command-center');
 }

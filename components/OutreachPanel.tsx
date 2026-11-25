@@ -136,8 +136,9 @@ const DRAFT_STYLE: Record<DraftStatus, string> = {
   CANCELED: 'border-zinc-800 text-zinc-500',
 };
 
-async function call<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`/api/connect/partnership/${path}`, {
+async function callInWorkspace<T>(workspace: string, path: string, init?: RequestInit): Promise<T> {
+  const base = workspace && workspace !== 'default' ? `workspaces/${workspace}/partnership` : 'partnership';
+  const response = await fetch(`/api/connect/${base}/${path}`, {
     cache: 'no-store',
     ...init,
     headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
@@ -149,7 +150,7 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
-export default function OutreachPanel() {
+export default function OutreachPanel({ workspace = '' }: { workspace?: string }) {
   const [opportunities, setOpportunities] = useState<Opportunity[]>([]);
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [providers, setProviders] = useState<Provider[]>([]);
@@ -157,6 +158,10 @@ export default function OutreachPanel() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+
+  // Every request follows the active workspace, so the outreach panel shows the
+  // same tenant the rest of the console is switched to.
+  const call = useCallback(<T,>(path: string, init?: RequestInit) => callInWorkspace<T>(workspace, path, init), [workspace]);
 
   // Research form
   const [organization, setOrganization] = useState('');

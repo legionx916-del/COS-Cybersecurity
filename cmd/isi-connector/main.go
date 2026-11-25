@@ -28,15 +28,21 @@ import (
 const minTokenBytes = 16
 
 type server struct {
-	engine         *aiconnect.Engine
-	outreach       *partnership.Service
-	outreachErr    error
-	workspaces     *partnership.WorkspaceRegistry
-	workspacesErr  error
-	identity       *identity.Service
-	identityErr    error
-	requireSession bool
-	token          string
+	engine             *aiconnect.Engine
+	outreach           *partnership.Service
+	outreachErr        error
+	workspaces         *partnership.WorkspaceRegistry
+	workspacesErr      error
+	identity           *identity.Service
+	identityErr        error
+	requireSession     bool
+	token              string
+	masterKey          []byte
+	credentialsPath    string
+	partnershipPath    string
+	identityPath       string
+	workspaceDir       string
+	workspaceIndexPath string
 }
 
 func main() {
@@ -126,15 +132,21 @@ func main() {
 	}
 
 	srv := &server{
-		engine:         engine,
-		outreach:       outreach,
-		outreachErr:    outreachErr,
-		workspaces:     workspaces,
-		workspacesErr:  workspacesErr,
-		identity:       identityService,
-		identityErr:    identityErr,
-		requireSession: requireSession,
-		token:          token,
+		engine:             engine,
+		outreach:           outreach,
+		outreachErr:        outreachErr,
+		workspaces:         workspaces,
+		workspacesErr:      workspacesErr,
+		identity:           identityService,
+		identityErr:        identityErr,
+		requireSession:     requireSession,
+		token:              token,
+		masterKey:          key,
+		credentialsPath:    storePath,
+		partnershipPath:    partnershipPath,
+		identityPath:       identityPath,
+		workspaceDir:       workspaceDir,
+		workspaceIndexPath: workspaceIndexPath,
 	}
 
 	addr := envOr("ISI_CONNECTOR_ADDR", "127.0.0.1") + ":" + envOr("ISI_CONNECTOR_PORT", "8610")

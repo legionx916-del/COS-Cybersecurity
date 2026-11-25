@@ -1,5 +1,5 @@
 import type { Metadata } from 'next';
-import ConnectionsPanel from '@/components/ConnectionsPanel';
+import { AiConnectionsWorkspace } from '@/components/ShellPages';
 
 export const metadata: Metadata = {
   title: 'ISI — Universal AI Connections',
@@ -11,7 +11,7 @@ export const dynamic = 'force-dynamic';
 export default function ConnectionsPage() {
   return (
     <main className="min-h-dvh w-full bg-black">
-      <ConnectionsPanel />
+      <AiConnectionsWorkspace />
     </main>
   );
 }
