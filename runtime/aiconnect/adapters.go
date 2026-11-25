@@ -22,6 +22,8 @@ const (
 	ProtocolMCP         = "mcp-jsonrpc"
 	ProtocolA2A         = "a2a-jsonrpc"
 	ProtocolOAuthOpenAI = "openai-chat+oauth2"
+	ProtocolAzureOpenAI = "azure-openai"
+	ProtocolBedrock     = "aws-bedrock"
 	ProtocolUnsupported = "unsupported"
 )
 
@@ -44,25 +46,10 @@ func AdapterFor(p Profile) Adapter {
 }
 
 func adapterFor(p Profile, client *http.Client) Adapter {
-	w := wire{client: client}
-	switch p.Protocol {
-	case ProtocolOpenAIChat:
-		return &openAIAdapter{wire: w}
-	case ProtocolAnthropic:
-		return &anthropicAdapter{wire: w}
-	case ProtocolGemini:
-		return &geminiAdapter{wire: w}
-	case ProtocolOllama:
-		return &ollamaAdapter{wire: w}
-	case ProtocolMCP:
-		return &mcpAdapter{wire: w}
-	case ProtocolA2A:
-		return &a2aAdapter{wire: w}
-	case ProtocolOAuthOpenAI:
-		return &oauthOpenAIAdapter{wire: w, resource: &openAIAdapter{wire: w}}
-	default:
-		return &unsupportedAdapter{reason: p.failureReason()}
+	if adapter, ok := lookupAdapter(p.Protocol, client); ok {
+		return adapter
 	}
+	return &unsupportedAdapter{reason: p.failureReason()}
 }
 
 func (p Profile) failureReason() string {

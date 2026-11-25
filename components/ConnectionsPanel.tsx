@@ -82,7 +82,30 @@ const AUTH_FIELDS: Record<string, { key: string; label: string; secret: boolean 
     { key: 'header_name', label: 'Header name', secret: false },
     { key: 'header_value', label: 'Header value', secret: true },
   ],
+  aws_sigv4: [
+    { key: 'access_key', label: 'AWS access key id', secret: false },
+    { key: 'secret_key', label: 'AWS secret access key', secret: true },
+    { key: 'session_token', label: 'Session token (optional)', secret: true },
+  ],
 };
+
+interface DiscoveryResult {
+  id: string;
+  name: string;
+  protocol: string;
+  endpoint: string;
+  available: boolean;
+  adopted: boolean;
+  models?: string[];
+  detail?: string;
+}
+
+interface OrchestrationResult {
+  strategy: string;
+  answer?: string;
+  profile_id?: string;
+  outputs: { profile_id: string; text?: string; error?: string; latency_ms?: number }[];
+}
 
 function capabilityBadges(profile: Profile) {
   const caps = profile.capabilities ?? { text_generation: false, streaming: false, tool_calling: false };
@@ -104,8 +127,14 @@ export default function ConnectionsPanel() {
   const [formValues, setFormValues] = useState<Record<string, string>>({});
   const [endpointDraft, setEndpointDraft] = useState<Record<string, string>>({});
   const [modelDraft, setModelDraft] = useState<Record<string, string>>({});
+  const [apiVersionDraft, setApiVersionDraft] = useState<Record<string, string>>({});
+  const [regionDraft, setRegionDraft] = useState<Record<string, string>>({});
   const [prompt, setPrompt] = useState('Reply with one sentence describing your capabilities.');
   const [answer, setAnswer] = useState<{ profile: string; text: string; latency: number } | null>(null);
+  const [strategy, setStrategy] = useState<'auto' | 'chain' | 'fanout'>('auto');
+  const [multi, setMulti] = useState<OrchestrationResult | null>(null);
+  const [discovering, setDiscovering] = useState(false);
+  const [discoveries, setDiscoveries] = useState<DiscoveryResult[]>([]);
 
   const refresh = useCallback(async () => {
     try {
@@ -222,8 +251,10 @@ export default function ConnectionsPanel() {
   const configure = useCallback(async (profile: Profile) => {
     const endpoint = endpointDraft[profile.id]?.trim();
     const model = modelDraft[profile.id]?.trim();
-    if (!endpoint && !model) {
-      setError('Enter an endpoint or a model to apply configuration.');
+    const apiVersion = apiVersionDraft[profile.id]?.trim();
+    const region = regionDraft[profile.id]?.trim();
+    if (!endpoint && !model && !apiVersion && !region) {
+      setError('Enter an endpoint, model, API version or region to apply configuration.');
       return;
     }
     setBusyId(profile.id);
@@ -232,7 +263,12 @@ export default function ConnectionsPanel() {
       const response = await fetch(`/api/connect/profiles/${encodeURIComponent(profile.id)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ endpoint: endpoint || undefined, model: model || undefined }),
+        body: JSON.stringify({
+          endpoint: endpoint || undefined,
+          model: model || undefined,
+          api_version: apiVersion || undefined,
+          region: region || undefined,
+        }),
         cache: 'no-store',
       });
       const data = await response.json();
@@ -245,7 +281,51 @@ export default function ConnectionsPanel() {
     } finally {
       setBusyId(null);
     }
-  }, [endpointDraft, modelDraft]);
+  }, [apiVersionDraft, endpointDraft, modelDraft, regionDraft]);
+
+  const discover = useCallback(async () => {
+    setDiscovering(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const response = await fetch('/api/connect/discover', { method: 'POST', cache: 'no-store' });
+      const data = await response.json();
+      if (!response.ok) {
+        setError(data?.error ?? `discovery failed with HTTP ${response.status}`);
+        return;
+      }
+      const found: DiscoveryResult[] = data.discovered ?? [];
+      setDiscoveries(found);
+      const available = found.filter((item) => item.available).length;
+      setNotice(`Discovery probed ${found.length} local endpoints: ${available} answered. Adoption stops at DISCOVERED until you connect.`);
+      await refresh();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setDiscovering(false);
+    }
+  }, [refresh]);
+
+  const orchestrate = useCallback(async () => {
+    setError(null);
+    setMulti(null);
+    try {
+      const response = await fetch('/api/connect/orchestrate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt, strategy, max_agents: 3 }),
+        cache: 'no-store',
+      });
+      const data = await response.json();
+      setMulti(data?.orchestration ?? null);
+      if (!response.ok) {
+        setError(data?.error ?? `orchestration failed with HTTP ${response.status}`);
+      }
+      await refresh();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }, [prompt, refresh, strategy]);
 
   const runPrompt = useCallback(async (profile: Profile) => {
     setBusyId(profile.id);
@@ -287,6 +367,14 @@ export default function ConnectionsPanel() {
           <span className="text-zinc-500">
             READY <span className="font-bold text-emerald-400">{ready}</span>/{profiles.length}
           </span>
+          <button
+            type="button"
+            disabled={discovering}
+            onClick={() => void discover()}
+            className="rounded border border-cyan-800 px-3 py-1 font-bold uppercase text-cyan-400 hover:border-cyan-500 hover:text-cyan-200 disabled:opacity-40"
+          >
+            {discovering ? 'Scanning…' : 'Discover'}
+          </button>
           <button
             type="button"
             onClick={() => void refresh()}
@@ -339,6 +427,61 @@ export default function ConnectionsPanel() {
           />
           <span className="self-center text-[11px] text-zinc-600">Use the prompt button on a connected profile →</span>
         </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="text-[10px] uppercase tracking-widest text-zinc-500" htmlFor="strategy">
+            Strategy
+          </label>
+          <select
+            id="strategy"
+            value={strategy}
+            onChange={(event) => setStrategy(event.target.value as 'auto' | 'chain' | 'fanout')}
+            className="rounded border border-zinc-800 bg-black px-2 py-1 text-xs text-zinc-200 focus:border-cyan-500 focus:outline-none"
+          >
+            <option value="auto">auto (best verified, fail over)</option>
+            <option value="chain">chain (first that answers)</option>
+            <option value="fanout">fanout (up to 3 agents)</option>
+          </select>
+          <button
+            type="button"
+            onClick={() => void orchestrate()}
+            className="rounded border border-emerald-800 px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-emerald-400 hover:border-emerald-500"
+          >
+            Orchestrate
+          </button>
+        </div>
+        {multi && (
+          <div className="rounded border border-emerald-900 bg-black p-3 text-xs">
+            <div className="text-[10px] uppercase tracking-widest text-zinc-500">
+              orchestration · {multi.strategy} · {multi.outputs.length} agent{multi.outputs.length === 1 ? '' : 's'}
+            </div>
+            {multi.answer && <p className="mt-1 whitespace-pre-wrap text-emerald-100">{multi.answer}</p>}
+            {multi.outputs.map((output) => (
+              <div key={output.profile_id} className="mt-2 border-t border-zinc-900 pt-2 text-[11px]">
+                <span className="text-cyan-400">{output.profile_id}</span>
+                <span className="ml-2 text-zinc-600">{output.latency_ms ?? 0} ms</span>
+                <p className={`mt-1 whitespace-pre-wrap ${output.error ? 'text-red-300' : 'text-zinc-300'}`}>
+                  {output.error ?? output.text ?? '(no content)'}
+                </p>
+              </div>
+            ))}
+          </div>
+        )}
+        {discoveries.length > 0 && (
+          <div className="rounded border border-zinc-800 bg-black p-3 text-[11px]">
+            <div className="text-[10px] uppercase tracking-widest text-zinc-500">Discovery results</div>
+            <ul className="mt-1 flex flex-col gap-1">
+              {discoveries.map((item) => (
+                <li key={item.id} className="flex flex-wrap items-center gap-2">
+                  <span className={item.available ? 'text-emerald-400' : 'text-zinc-500'}>{item.name}</span>
+                  <span className="text-zinc-600">{item.endpoint}</span>
+                  <span className={item.available ? 'text-cyan-400' : 'text-zinc-500'}>{item.available ? 'answered' : 'no answer'}</span>
+                  {item.adopted && <span className="text-amber-400">endpoint adopted → DISCOVERED</span>}
+                  {item.detail && <span className="text-zinc-600">{item.detail}</span>}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         {answer && (
           <div className="rounded border border-cyan-900 bg-black p-3 text-xs">
             <div className="text-[10px] uppercase tracking-widest text-zinc-500">
@@ -458,6 +601,20 @@ export default function ConnectionsPanel() {
                         onChange={(event) => setModelDraft((prev) => ({ ...prev, [profile.id]: event.target.value }))}
                         className="rounded border border-zinc-800 bg-zinc-950 px-2 py-1 text-xs text-zinc-100 focus:border-cyan-500 focus:outline-none"
                       />
+                      <div className="flex gap-2">
+                        <input
+                          placeholder="api-version (Azure)"
+                          value={apiVersionDraft[profile.id] ?? ''}
+                          onChange={(event) => setApiVersionDraft((prev) => ({ ...prev, [profile.id]: event.target.value }))}
+                          className="w-1/2 rounded border border-zinc-800 bg-zinc-950 px-2 py-1 text-xs text-zinc-100 focus:border-cyan-500 focus:outline-none"
+                        />
+                        <input
+                          placeholder="region (Bedrock)"
+                          value={regionDraft[profile.id] ?? ''}
+                          onChange={(event) => setRegionDraft((prev) => ({ ...prev, [profile.id]: event.target.value }))}
+                          className="w-1/2 rounded border border-zinc-800 bg-zinc-950 px-2 py-1 text-xs text-zinc-100 focus:border-cyan-500 focus:outline-none"
+                        />
+                      </div>
                       <button
                         type="button"
                         disabled={isBusy}

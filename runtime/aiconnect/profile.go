@@ -80,6 +80,7 @@ const (
 	AuthBearer     AuthMethod = "bearer_token"
 	AuthOAuth2     AuthMethod = "oauth2"
 	AuthCustomHdr  AuthMethod = "custom_header"
+	AuthAWSSigV4   AuthMethod = "aws_sigv4"
 	AuthDeviceCode AuthMethod = "device_code"
 )
 
@@ -95,6 +96,9 @@ const (
 	FieldHeaderName   = "header_name"
 	FieldHeaderValue  = "header_value"
 	FieldScope        = "scope"
+	FieldAccessKey    = "access_key"
+	FieldSecretKey    = "secret_key"
+	FieldSessionToken = "session_token"
 )
 
 // Capabilities describes what a profile claims and, through Verification, what
@@ -149,6 +153,8 @@ type Profile struct {
 	Protocol            string           `json:"protocol"`
 	Endpoint            string           `json:"endpoint,omitempty"`
 	Model               string           `json:"model,omitempty"`
+	APIVersion          string           `json:"api_version,omitempty"`
+	Region              string           `json:"region,omitempty"`
 	Transport           string           `json:"transport"`
 	AuthMethods         []AuthMethod     `json:"auth_methods"`
 	RequiresCredentials bool             `json:"requires_credentials"`
@@ -161,6 +167,7 @@ type Profile struct {
 	LastVerifiedAt      *time.Time       `json:"last_verified_at,omitempty"`
 	Verification        *Verification    `json:"verification,omitempty"`
 	Credential          CredentialStatus `json:"credential"`
+	ConsecutiveFailures int              `json:"consecutive_failures,omitempty"`
 	DocumentedLimits    []string         `json:"documented_limitations,omitempty"`
 	Models              []string         `json:"models,omitempty"`
 	Tools               []string         `json:"tools,omitempty"`
@@ -207,15 +214,34 @@ type Requirements struct {
 	ProfileID      string `json:"profile,omitempty"`
 }
 
+// ResponseFormat asks for structured output. Providers that cannot honour it
+// return ErrUnsupported instead of pretending the output is constrained.
+type ResponseFormat struct {
+	Type   string         `json:"type"`
+	Name   string         `json:"name,omitempty"`
+	Schema map[string]any `json:"schema,omitempty"`
+	Strict bool           `json:"strict,omitempty"`
+}
+
+// Image is an inline (base64) or remote image for multimodal requests.
+type Image struct {
+	URL       string `json:"url,omitempty"`
+	MediaType string `json:"media_type,omitempty"`
+	Data      string `json:"data,omitempty"`
+}
+
 // Request is a provider-neutral inference request.
 type Request struct {
-	Prompt       string       `json:"prompt"`
-	System       string       `json:"system,omitempty"`
-	Model        string       `json:"model,omitempty"`
-	MaxTokens    int          `json:"max_tokens,omitempty"`
-	Tools        []Tool       `json:"tools,omitempty"`
-	Profile      string       `json:"profile,omitempty"`
-	Requirements Requirements `json:"requirements,omitempty"`
+	Prompt         string          `json:"prompt"`
+	System         string          `json:"system,omitempty"`
+	Model          string          `json:"model,omitempty"`
+	MaxTokens      int             `json:"max_tokens,omitempty"`
+	Tools          []Tool          `json:"tools,omitempty"`
+	ToolChoice     string          `json:"tool_choice,omitempty"`
+	Images         []Image         `json:"images,omitempty"`
+	ResponseFormat *ResponseFormat `json:"response_format,omitempty"`
+	Profile        string          `json:"profile,omitempty"`
+	Requirements   Requirements    `json:"requirements,omitempty"`
 }
 
 // Response is a provider-neutral completion.

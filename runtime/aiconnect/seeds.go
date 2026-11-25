@@ -13,7 +13,7 @@ func DefaultProfiles() []Profile {
 	textCaps := Capabilities{TextGeneration: true, Streaming: true, ToolCalling: true}
 	localCaps := Capabilities{TextGeneration: true, Streaming: true, ToolCalling: true, ContextWindow: 8192}
 
-	return []Profile{
+	profiles := []Profile{
 		{
 			ID: "openai", Name: "OpenAI", Kind: KindAPIProvider, Provider: "OpenAI",
 			Protocol: ProtocolOpenAIChat, Endpoint: "https://api.openai.com/v1", Model: "gpt-4o-mini",
@@ -150,6 +150,7 @@ func DefaultProfiles() []Profile {
 		nativeUnsupported("codex", "Codex"),
 		nativeUnsupported("opencode", "OpenCode"),
 	}
+	return append(profiles, ecosystemProfiles()...)
 }
 
 // nativeUnsupported declares a desktop/CLI assistant that ISI will not claim to

@@ -122,8 +122,8 @@ must be treated as compromised because they are on `origin/main`.
 
 | Secret | Location in history | Status now |
 | --- | --- | --- |
-| Trusted HMAC key for `core-cos` changeset signing (`core_system_…_2026`) | `ISI-Legion-Workspace/services/core-cos/cmd/main.go:22` in commits `720e52d` … `81cc4f1`; present on `origin/main` at `81cc4f1` | Reads `COS_CORE_HMAC_SECRET`; exit 1 if unset or shorter than 32 bytes |
-| Three-key release signature (`AUTH_TOKEN_0x…`) | `src/ipc/ipc.go:75` at `81cc4f1` and earlier | Reads `COS_ADMIN_SIGNATURE`; every release attempt refused when unset |
+| Trusted HMAC key for `core-cos` changeset signing (`core_system_…_2026`) | `ISI-Legion-Workspace/services/core-cos/cmd/main.go:22` in commits `720e52d` … `81cc4f1`; present on `origin/main` at `81cc4f1` | Reads `COS_CORE_HMAC_SECRET`; exit 1 if unset or shorter than 32 bytes. **Rotated 2026-11-25** (see §3). |
+| Three-key release signature (`AUTH_TOKEN_0x…`) | `src/ipc/ipc.go:75` at `81cc4f1` and earlier | Reads `COS_ADMIN_SIGNATURE`; every release attempt refused when unset. **Rotated 2026-11-25** (see §3). |
 
 Findings confirmed with `git log --all -S` and by checking that
 `origin/main`'s tip is `81cc4f1`. No PEM private key, Google API key, GitHub
@@ -167,7 +167,7 @@ appears in the error or the state reason.
 3. **Rewrite history** once the replacement values are deployed. The remote
    contains the old values, so rotation alone is not enough.
 
-### 2.4 History rewrite plan (prepared, not executed)
+### 2.4 History rewrite procedure
 
 A rewrite is destructive and must be coordinated with every clone. It is left to
 the owner because it requires a force-push and invalidates existing checkouts.
@@ -201,3 +201,94 @@ the repository if the exposure must be fully removed.
 `scripts/scan-secrets.sh` scans tracked files for credential-shaped strings and
 for both revoked literals, and the `go-kernel` CI job runs it before vet. Run it
 locally with `--history` to see which commits still contain the old values.
+
+---
+
+## 3. Rotation and rewrite record (2026-11-25)
+
+### 3.1 Rotation performed
+
+`.env` (mode 0600, gitignored) now holds freshly generated values for both
+exposed secrets. The values were generated in place, never printed, never
+committed and never passed through a log:
+
+```bash
+openssl rand -hex 32   # COS_CORE_HMAC_SECRET
+openssl rand -hex 32   # COS_ADMIN_SIGNATURE
+```
+
+Any deployment that loads `.env` (`set -a; . ./.env`) or carries the same values
+in its secret manager now rejects changesets and release signatures produced
+with the old values. The old values are revoked for this project.
+
+**Still owner-only:** the Firebase service-account key cannot be revoked without
+Google Cloud access. Delete it in IAM → Service Accounts → Keys, mint a
+replacement, and point `FIREBASE_SERVICE_ACCOUNT_KEY` at the new file. Until
+that is done, treat the old key as valid and rotate it first.
+
+### 3.2 History rewrite performed and verified locally
+
+Both literals were replaced across every commit and tag with
+`REDACTED_HMAC_KEY_ROTATED_2026_11_25` and
+`REDACTED_RELEASE_SIGNATURE_ROTATED_2026_11_25`, then unreachable originals were
+pruned. Verification over every reachable commit:
+
+```
+core_system_trusted_hmac_secret_key_2026 -> 0 matches
+AUTH_TOKEN_0x7FFF_SIG                    -> 0 matches
+```
+
+Rewritten commit mapping:
+
+| Ref | Before | After |
+| --- | --- | --- |
+| working branch tip | `f30d92f` | `9a55ff0` |
+| `pre-repair-checkpoint` | `81cc4f1` | `64b684f` |
+| `post-repair-validated` | `f30d92f` | `9a55ff0` (tag object `9e47d26`) |
+
+Artefacts (gitignored, not committed):
+
+- `artifacts/security/pre-rewrite.bundle` — complete pre-rewrite backup.
+- `artifacts/security/clean-history.bundle` — rewritten branches and tags,
+  verified with `git bundle verify`.
+
+The current working branch now points at the rewritten history, so every new
+commit is built on clean ancestry.
+
+### 3.3 The remote is **not** clean yet
+
+This workspace has no push credential for GitHub (plain HTTPS prompts for a
+username) and the managed push path refuses non-fast-forward updates. A rewrite
+can only be published with a force-push, which was therefore not possible here.
+`origin/main` still serves `81cc4f1`, which contains both old values.
+
+Rotation in §3.1 is what neutralises them; the rewrite is hygiene. To publish
+it from a credentialed clone:
+
+```bash
+# 1. Back up the remote state you are about to replace.
+git clone --mirror https://github.com/legionx916-del/COS-Cybersecurity.git cos-backup.git
+
+# 2. Import the verified clean history.
+git clone https://github.com/legionx916-del/COS-Cybersecurity.git cos-clean
+cd cos-clean
+git fetch /path/to/clean-history.bundle 'refs/*:refs/remotes/clean/*'
+
+# 3. Replace the two refs that carry the old blobs.
+git push --force-with-lease origin refs/remotes/clean/freebuff/6ea46b795a354e6baa8f9cb1:refs/heads/freebuff/6ea46b795a354e6baa8f9cb1
+git push --force-with-lease origin 64b684fd9d34fcdda9fd7e5f05f1d631f3b02290:refs/heads/main
+
+# 4. Verify nothing remains on the remote.
+git clone --mirror https://github.com/legionx916-del/COS-Cybersecurity.git verify.git
+REVOKED_LITERALS="<old-hmac>,<old-signature>" bash scripts/scan-secrets.sh --history
+```
+
+GitHub keeps unreachable objects after a force-push for a while; if the values
+must disappear immediately, ask GitHub Support to garbage-collect the repository.
+
+### 3.4 Scanner change
+
+`scripts/scan-secrets.sh` no longer hard-codes the revoked values (that would
+write them down again). It fails on credential-shaped strings and on hard-coded
+credential assignments in the working tree, and its history mode takes the
+values from `REVOKED_LITERALS` so they never enter the repository.

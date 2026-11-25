@@ -69,32 +69,44 @@ func (a *geminiAdapter) Probe(ctx context.Context, p *Profile, c *Credential) (*
 	return discovery, nil
 }
 
+type geminiPart struct {
+	Text       string      `json:"text,omitempty"`
+	InlineData *geminiBlob `json:"inline_data,omitempty"`
+	FileData   *geminiFile `json:"file_data,omitempty"`
+}
+
+type geminiBlob struct {
+	MimeType string `json:"mimeType"`
+	Data     string `json:"data"`
+}
+
+type geminiFile struct {
+	MimeType string `json:"mimeType,omitempty"`
+	FileURI  string `json:"fileUri"`
+}
+
+type geminiContent struct {
+	Role  string       `json:"role,omitempty"`
+	Parts []geminiPart `json:"parts"`
+}
+
+type geminiGenerationConfig struct {
+	MaxOutputTokens  int            `json:"maxOutputTokens,omitempty"`
+	Temperature      float64        `json:"temperature,omitempty"`
+	ResponseMimeType string         `json:"responseMimeType,omitempty"`
+	ResponseSchema   map[string]any `json:"responseSchema,omitempty"`
+}
+
 type geminiRequest struct {
-	Contents []struct {
-		Role  string `json:"role,omitempty"`
-		Parts []struct {
-			Text string `json:"text"`
-		} `json:"parts"`
-	} `json:"contents"`
-	SystemInstruction *struct {
-		Parts []struct {
-			Text string `json:"text"`
-		} `json:"parts"`
-	} `json:"systemInstruction,omitempty"`
-	GenerationConfig struct {
-		MaxOutputTokens int     `json:"maxOutputTokens,omitempty"`
-		Temperature     float64 `json:"temperature"`
-	} `json:"generationConfig"`
+	Contents          []geminiContent        `json:"contents"`
+	SystemInstruction *geminiContent         `json:"systemInstruction,omitempty"`
+	GenerationConfig  geminiGenerationConfig `json:"generationConfig"`
 }
 
 type geminiResponse struct {
 	Candidates []struct {
-		Content struct {
-			Parts []struct {
-				Text string `json:"text"`
-			} `json:"parts"`
-		} `json:"content"`
-		FinishReason string `json:"finishReason"`
+		Content      geminiContent `json:"content"`
+		FinishReason string        `json:"finishReason"`
 	} `json:"candidates"`
 	UsageMetadata struct {
 		PromptTokenCount     int `json:"promptTokenCount"`
@@ -115,24 +127,48 @@ func (a *geminiAdapter) buildRequest(p *Profile, req Request) (*geminiRequest, s
 	if err != nil {
 		return nil, "", err
 	}
-	body := &geminiRequest{}
-	body.Contents = []struct {
-		Role  string `json:"role,omitempty"`
-		Parts []struct {
-			Text string `json:"text"`
-		} `json:"parts"`
-	}{{Role: "user", Parts: []struct {
-		Text string `json:"text"`
-	}{{Text: req.Prompt}}}}
+
+	parts := []geminiPart{{Text: req.Prompt}}
+	for _, image := range req.Images {
+		if image.Data != "" {
+			parts = append(parts, geminiPart{InlineData: &geminiBlob{
+				MimeType: firstNonEmpty(image.MediaType, "image/png"),
+				Data:     image.Data,
+			}})
+			continue
+		}
+		if image.URL != "" {
+			parts = append(parts, geminiPart{FileData: &geminiFile{
+				MimeType: image.MediaType,
+				FileURI:  image.URL,
+			}})
+			continue
+		}
+		return nil, "", fmt.Errorf("%w: each image needs a url or base64 data", ErrInvalidRequest)
+	}
+
+	body := &geminiRequest{
+		Contents: []geminiContent{{Role: "user", Parts: parts}},
+	}
 	body.GenerationConfig.MaxOutputTokens = maxTokens(req, 512)
 	if strings.TrimSpace(req.System) != "" {
-		body.SystemInstruction = &struct {
-			Parts []struct {
-				Text string `json:"text"`
-			} `json:"parts"`
-		}{Parts: []struct {
-			Text string `json:"text"`
-		}{{Text: req.System}}}
+		body.SystemInstruction = &geminiContent{Parts: []geminiPart{{Text: req.System}}}
+	}
+
+	if rf := req.ResponseFormat; rf != nil {
+		switch strings.ToLower(strings.TrimSpace(firstNonEmpty(rf.Type, "text"))) {
+		case "", "text":
+		case "json_object":
+			body.GenerationConfig.ResponseMimeType = "application/json"
+		case "json_schema":
+			if rf.Schema == nil {
+				return nil, "", fmt.Errorf("%w: json_schema requires a schema", ErrInvalidRequest)
+			}
+			body.GenerationConfig.ResponseMimeType = "application/json"
+			body.GenerationConfig.ResponseSchema = rf.Schema
+		default:
+			return nil, "", fmt.Errorf("%w: response format %q is not supported by the Gemini adapter", ErrUnsupported, rf.Type)
+		}
 	}
 	return body, model, nil
 }

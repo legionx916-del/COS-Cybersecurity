@@ -58,12 +58,14 @@ type ollamaRequest struct {
 	Model    string          `json:"model"`
 	Messages []ollamaMessage `json:"messages"`
 	Stream   bool            `json:"stream"`
+	Format   any             `json:"format,omitempty"`
 	Options  *ollamaOptions  `json:"options,omitempty"`
 }
 
 type ollamaMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role    string   `json:"role"`
+	Content string   `json:"content"`
+	Images  []string `json:"images,omitempty"`
 }
 
 type ollamaOptions struct {
@@ -91,13 +93,36 @@ func (a *ollamaAdapter) buildRequest(p *Profile, req Request, stream bool) (*oll
 	if strings.TrimSpace(req.System) != "" {
 		messages = append(messages, ollamaMessage{Role: "system", Content: req.System})
 	}
-	messages = append(messages, ollamaMessage{Role: "user", Content: req.Prompt})
-	return &ollamaRequest{
+	user := ollamaMessage{Role: "user", Content: req.Prompt}
+	for _, image := range req.Images {
+		if image.Data == "" {
+			return nil, fmt.Errorf("%w: Ollama accepts base64 image data, not remote URLs", ErrUnsupported)
+		}
+		user.Images = append(user.Images, image.Data)
+	}
+	messages = append(messages, user)
+
+	request := &ollamaRequest{
 		Model:    model,
 		Messages: messages,
 		Stream:   stream,
 		Options:  &ollamaOptions{NumPredict: maxTokens(req, 512)},
-	}, nil
+	}
+	if rf := req.ResponseFormat; rf != nil {
+		switch strings.ToLower(strings.TrimSpace(firstNonEmpty(rf.Type, "text"))) {
+		case "", "text":
+		case "json_object":
+			request.Format = "json"
+		case "json_schema":
+			if rf.Schema == nil {
+				return nil, fmt.Errorf("%w: json_schema requires a schema", ErrInvalidRequest)
+			}
+			request.Format = rf.Schema
+		default:
+			return nil, fmt.Errorf("%w: response format %q is not supported by the Ollama adapter", ErrUnsupported, rf.Type)
+		}
+	}
+	return request, nil
 }
 
 func (a *ollamaAdapter) Execute(ctx context.Context, p *Profile, c *Credential, req Request) (*Response, error) {

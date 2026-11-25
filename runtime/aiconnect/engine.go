@@ -27,11 +27,12 @@ type entry struct {
 }
 
 type engineConfig struct {
-	store    Store
-	configs  ConfigStore
-	profiles []Profile
-	client   *http.Client
-	now      func() time.Time
+	store      Store
+	configs    ConfigStore
+	profiles   []Profile
+	candidates []DiscoveryCandidate
+	client     *http.Client
+	now        func() time.Time
 }
 
 // Option configures an Engine.
@@ -39,6 +40,11 @@ type Option func(*engineConfig)
 
 // WithStore attaches an encrypted credential store.
 func WithStore(store Store) Option { return func(c *engineConfig) { c.store = store } }
+
+// WithDiscoveryCandidates overrides the endpoints probed by Discover.
+func WithDiscoveryCandidates(candidates []DiscoveryCandidate) Option {
+	return func(c *engineConfig) { c.candidates = candidates }
+}
 
 // WithConfigStore attaches persistence for the non-secret profile settings.
 func WithConfigStore(configs ConfigStore) Option {
@@ -64,19 +70,20 @@ func WithClock(now func() time.Time) Option {
 // Engine is the connection registry: discovery, authentication, capability
 // negotiation, verification, routing and recovery.
 type Engine struct {
-	mu      sync.RWMutex
-	entries map[string]*entry
-	order   []string
-	store   Store
-	configs ConfigStore
-	client  *http.Client
-	now     func() time.Time
-	ready   bool
+	mu         sync.RWMutex
+	entries    map[string]*entry
+	order      []string
+	store      Store
+	configs    ConfigStore
+	candidates []DiscoveryCandidate
+	client     *http.Client
+	now        func() time.Time
+	ready      bool
 }
 
 // NewEngine builds an engine and registers the default profile catalogue.
 func NewEngine(opts ...Option) *Engine {
-	cfg := engineConfig{profiles: DefaultProfiles(), now: nowUTC}
+	cfg := engineConfig{profiles: DefaultProfiles(), candidates: LocalCandidates(), now: nowUTC}
 	for _, opt := range opts {
 		opt(&cfg)
 	}
@@ -87,11 +94,12 @@ func NewEngine(opts ...Option) *Engine {
 		cfg.now = nowUTC
 	}
 	e := &Engine{
-		entries: map[string]*entry{},
-		store:   cfg.store,
-		configs: cfg.configs,
-		client:  cfg.client,
-		now:     cfg.now,
+		entries:    map[string]*entry{},
+		store:      cfg.store,
+		configs:    cfg.configs,
+		candidates: cfg.candidates,
+		client:     cfg.client,
+		now:        cfg.now,
 	}
 	for _, p := range cfg.profiles {
 		_ = e.Register(p)
@@ -132,6 +140,12 @@ func (e *Engine) restoreConfigs() {
 		if cfg.Model != "" {
 			p.Model = cfg.Model
 		}
+		if cfg.APIVersion != "" {
+			p.APIVersion = cfg.APIVersion
+		}
+		if cfg.Region != "" {
+			p.Region = cfg.Region
+		}
 		if cfg.Priority != nil {
 			p.Priority = *cfg.Priority
 		}
@@ -155,7 +169,10 @@ func (e *Engine) persistConfigs() {
 			continue
 		}
 		priority := p.Priority
-		out[p.ID] = ProfileConfig{Name: p.Name, Endpoint: p.Endpoint, Model: p.Model, Priority: &priority}
+		out[p.ID] = ProfileConfig{
+			Name: p.Name, Endpoint: p.Endpoint, Model: p.Model,
+			APIVersion: p.APIVersion, Region: p.Region, Priority: &priority,
+		}
 	}
 	_ = e.configs.Save(out)
 }
@@ -363,6 +380,7 @@ func (e *Engine) connectLocked(ctx context.Context, ent *entry) (Profile, error)
 
 	p.State = StateConnected
 	p.LastError = ""
+	p.ConsecutiveFailures = 0
 	p.LastCheckedAt = timePtr(e.now())
 	p.StateReason = "connected to " + hostOf(p.Endpoint)
 	return cloneProfile(*p), nil
@@ -399,6 +417,7 @@ func (e *Engine) Verify(ctx context.Context, id string) (Profile, error) {
 	p.Verification = ver
 	p.LastVerifiedAt = timePtr(ver.At)
 	p.LastError = ""
+	p.ConsecutiveFailures = 0
 	p.State = StateVerified
 
 	if len(ver.Failed) > 0 {
@@ -444,6 +463,7 @@ func (e *Engine) Execute(ctx context.Context, id string, req Request) (*Result, 
 		ent.profile.StateReason = "recovered after a successful request"
 	}
 	ent.profile.LastError = ""
+	ent.profile.ConsecutiveFailures = 0
 	ent.profile.LastCheckedAt = timePtr(e.now())
 	snapshot := cloneProfile(ent.profile)
 
@@ -525,22 +545,7 @@ func (e *Engine) Route(ctx context.Context, req Request) (*Result, error) {
 	var candidates []candidate
 
 	for _, p := range e.List() {
-		if p.State != StateVerified && p.State != StateConnected {
-			continue
-		}
-		if reqs.Model != "" && !profileOffersModel(p, reqs.Model) {
-			continue
-		}
-		if reqs.Streaming && !p.Capabilities.Streaming {
-			continue
-		}
-		if reqs.ToolCalling && !p.Capabilities.ToolCalling {
-			continue
-		}
-		if reqs.MinContextSize > 0 && p.Capabilities.ContextWindow > 0 && p.Capabilities.ContextWindow < reqs.MinContextSize {
-			continue
-		}
-		if !p.Capabilities.TextGeneration {
+		if !matchesRequirements(p, reqs) {
 			continue
 		}
 		latency := int64(0)
@@ -678,10 +683,12 @@ func (e *Engine) DeleteCredentials(id string) (Profile, error) {
 
 // ProfileConfig is the non-secret, user-editable part of a profile.
 type ProfileConfig struct {
-	Name     string `json:"name,omitempty"`
-	Endpoint string `json:"endpoint,omitempty"`
-	Model    string `json:"model,omitempty"`
-	Priority *int   `json:"priority,omitempty"`
+	Name       string `json:"name,omitempty"`
+	Endpoint   string `json:"endpoint,omitempty"`
+	Model      string `json:"model,omitempty"`
+	APIVersion string `json:"api_version,omitempty"`
+	Region     string `json:"region,omitempty"`
+	Priority   *int   `json:"priority,omitempty"`
 }
 
 // Configure updates endpoint and model, resetting verification because the
@@ -720,6 +727,12 @@ func (e *Engine) Configure(id string, cfg ProfileConfig) (Profile, error) {
 	}
 	if strings.TrimSpace(cfg.Model) != "" {
 		p.Model = strings.TrimSpace(cfg.Model)
+	}
+	if strings.TrimSpace(cfg.APIVersion) != "" {
+		p.APIVersion = strings.TrimSpace(cfg.APIVersion)
+	}
+	if strings.TrimSpace(cfg.Region) != "" {
+		p.Region = strings.TrimSpace(cfg.Region)
 	}
 	if cfg.Priority != nil {
 		p.Priority = *cfg.Priority
@@ -816,6 +829,12 @@ func (e *Engine) fail(p *Profile, err error, cred *Credential) {
 	p.LastCheckedAt = timePtr(e.now())
 	if target != p.State && CanTransition(p.State, target) {
 		p.State = target
+	}
+	// Three consecutive transport failures turn a working connection into a
+	// DEGRADED one, so routing stops preferring it until a request succeeds.
+	p.ConsecutiveFailures++
+	if p.ConsecutiveFailures >= 3 && (p.State == StateConnected || p.State == StateVerified) {
+		p.State = StateDegraded
 	}
 	p.StateReason = message
 }

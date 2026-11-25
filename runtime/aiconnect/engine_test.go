@@ -575,7 +575,7 @@ func TestCredentialStoreEncryptsAtRest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewFileStore: %v", err)
 	}
-	const secret = "sk-secret-value-that-must-not-appear-on-disk"
+	const secret = "test-secret-value-that-must-not-appear-on-disk"
 	if err := store.Save(Credential{ProfileID: "openai", Values: map[string]string{FieldAPIKey: secret}}); err != nil {
 		t.Fatalf("Save: %v", err)
 	}

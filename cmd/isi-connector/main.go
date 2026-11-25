@@ -98,6 +98,10 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("POST /v1/execute", s.handleExecute)
 	mux.HandleFunc("POST /v1/stream", s.handleStream)
 	mux.HandleFunc("POST /v1/reconnect", s.handleReconnect)
+	mux.HandleFunc("GET /v1/protocols", s.handleProtocols)
+	mux.HandleFunc("POST /v1/discover", s.handleDiscover)
+	mux.HandleFunc("POST /v1/orchestrate", s.handleOrchestrate)
+	mux.HandleFunc("GET /v1/profiles/{id}/diagnostics", s.handleDiagnostics)
 	return s.requireToken(mux)
 }
 
@@ -367,6 +371,53 @@ func (s *server) handleReconnect(w http.ResponseWriter, r *http.Request) {
 	results := s.engine.Reconnect(ctx)
 	sort.SliceStable(results, func(i, j int) bool { return results[i].ProfileID < results[j].ProfileID })
 	writeJSON(w, http.StatusOK, map[string]any{"reconnect": results})
+}
+
+func (s *server) handleProtocols(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"protocols": aiconnect.RegisteredProtocols()})
+}
+
+func (s *server) handleDiscover(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	writeJSON(w, http.StatusOK, map[string]any{"discovered": s.engine.Discover(ctx)})
+}
+
+func (s *server) handleOrchestrate(w http.ResponseWriter, r *http.Request) {
+	var req aiconnect.OrchestrationRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	if strings.TrimSpace(req.Prompt) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "prompt is required"})
+		return
+	}
+	if len(req.Prompt) > 16000 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "prompt exceeds 16000 characters"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 180*time.Second)
+	defer cancel()
+
+	result, err := s.engine.Orchestrate(ctx, req)
+	if err != nil {
+		writeJSON(w, statusFor(err), map[string]any{
+			"error":         aiconnect.Redact(err.Error()),
+			"orchestration": result,
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"orchestration": result})
+}
+
+func (s *server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
+	report, err := s.engine.Diagnose(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"diagnostics": report})
 }
 
 func decodeJSON(r *http.Request, into any) error {

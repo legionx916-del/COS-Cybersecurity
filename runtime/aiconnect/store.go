@@ -31,7 +31,7 @@ func (c *Credential) SecretValues() []string {
 		return nil
 	}
 	out := make([]string, 0, 6)
-	for _, key := range []string{FieldAPIKey, FieldToken, FieldAccessToken, FieldRefreshToken, FieldClientSecret, FieldHeaderValue} {
+	for _, key := range []string{FieldAPIKey, FieldToken, FieldAccessToken, FieldRefreshToken, FieldClientSecret, FieldHeaderValue, FieldSecretKey, FieldSessionToken} {
 		if v := strings.TrimSpace(c.Values[key]); v != "" {
 			out = append(out, v)
 		}

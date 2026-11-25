@@ -76,17 +76,29 @@ func (a *openAIAdapter) Probe(ctx context.Context, p *Profile, c *Credential) (*
 }
 
 type oaChatRequest struct {
-	Model       string       `json:"model"`
-	Messages    []oaMessage  `json:"messages"`
-	MaxTokens   int          `json:"max_tokens,omitempty"`
-	Temperature float64      `json:"temperature"`
-	Stream      bool         `json:"stream,omitempty"`
-	Tools       []oaToolSpec `json:"tools,omitempty"`
+	Model          string       `json:"model"`
+	Messages       []oaMessage  `json:"messages"`
+	MaxTokens      int          `json:"max_tokens,omitempty"`
+	Temperature    float64      `json:"temperature"`
+	Stream         bool         `json:"stream,omitempty"`
+	Tools          []oaToolSpec `json:"tools,omitempty"`
+	ToolChoice     any          `json:"tool_choice,omitempty"`
+	ResponseFormat any          `json:"response_format,omitempty"`
 }
 
 type oaMessage struct {
 	Role    string `json:"role"`
-	Content string `json:"content"`
+	Content any    `json:"content"`
+}
+
+type oaImageURL struct {
+	URL string `json:"url"`
+}
+
+type oaContentPart struct {
+	Type     string      `json:"type"`
+	Text     string      `json:"text,omitempty"`
+	ImageURL *oaImageURL `json:"image_url,omitempty"`
 }
 
 type oaToolSpec struct {
@@ -132,7 +144,22 @@ func (a *openAIAdapter) buildRequest(p *Profile, req Request, stream bool) (*oaC
 	if strings.TrimSpace(req.System) != "" {
 		messages = append(messages, oaMessage{Role: "system", Content: req.System})
 	}
-	messages = append(messages, oaMessage{Role: "user", Content: req.Prompt})
+	content := any(req.Prompt)
+	if len(req.Images) > 0 {
+		parts := []oaContentPart{{Type: "text", Text: req.Prompt}}
+		for _, image := range req.Images {
+			target := image.URL
+			if target == "" && image.Data != "" {
+				target = "data:" + firstNonEmpty(image.MediaType, "image/png") + ";base64," + image.Data
+			}
+			if target == "" {
+				return nil, fmt.Errorf("%w: each image needs a url or base64 data", ErrInvalidRequest)
+			}
+			parts = append(parts, oaContentPart{Type: "image_url", ImageURL: &oaImageURL{URL: target}})
+		}
+		content = parts
+	}
+	messages = append(messages, oaMessage{Role: "user", Content: content})
 
 	body := &oaChatRequest{
 		Model:     model,
@@ -147,6 +174,30 @@ func (a *openAIAdapter) buildRequest(p *Profile, req Request, stream bool) (*oaC
 		spec.Function.Description = tool.Description
 		spec.Function.Parameters = tool.Schema
 		body.Tools = append(body.Tools, spec)
+	}
+	if choice := strings.TrimSpace(req.ToolChoice); choice != "" {
+		body.ToolChoice = choice
+	}
+	if rf := req.ResponseFormat; rf != nil {
+		switch strings.ToLower(strings.TrimSpace(firstNonEmpty(rf.Type, "text"))) {
+		case "", "text":
+		case "json_object":
+			body.ResponseFormat = map[string]any{"type": "json_object"}
+		case "json_schema":
+			if rf.Schema == nil {
+				return nil, fmt.Errorf("%w: json_schema requires a schema", ErrInvalidRequest)
+			}
+			body.ResponseFormat = map[string]any{
+				"type": "json_schema",
+				"json_schema": map[string]any{
+					"name":   firstNonEmpty(rf.Name, "isi_output"),
+					"schema": rf.Schema,
+					"strict": rf.Strict,
+				},
+			}
+		default:
+			return nil, fmt.Errorf("%w: response format %q is not supported by the OpenAI adapter", ErrUnsupported, rf.Type)
+		}
 	}
 	return body, nil
 }
