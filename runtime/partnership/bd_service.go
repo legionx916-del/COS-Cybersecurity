@@ -316,6 +316,9 @@ func (s *Service) SetDeal(in DealInput) (Deal, error) {
 	if in.ValueCents < 0 {
 		return Deal{}, fmt.Errorf("%w: value cannot be negative", ErrInvalidRequest)
 	}
+	if in.RealizedCents < 0 {
+		return Deal{}, fmt.Errorf("%w: realized value cannot be negative", ErrInvalidRequest)
+	}
 	currency, err := normalizeCurrency(in.Currency)
 	if err != nil {
 		return Deal{}, err
@@ -326,6 +329,7 @@ func (s *Service) SetDeal(in DealInput) (Deal, error) {
 	deal := Deal{
 		OpportunityID: opportunityID,
 		ValueCents:    in.ValueCents,
+		RealizedCents: in.RealizedCents,
 		Currency:      currency,
 		Probability:   in.Probability,
 		CloseDate:     in.CloseDate,
@@ -362,8 +366,8 @@ func (s *Service) SetDeal(in DealInput) (Deal, error) {
 			st.Deals = append(st.Deals, deal)
 		}
 		appendAudit(st, deal.UpdatedAt, deal.UpdatedBy, "deal.updated", deal.OpportunityID,
-			fmt.Sprintf("%s %.2f, probability %s, next action %q",
-				deal.Currency, float64(deal.ValueCents)/100, probabilityLabel(deal.Probability), deal.NextAction))
+			fmt.Sprintf("%s %.2f (realized %.2f), probability %s, next action %q",
+				deal.Currency, float64(deal.ValueCents)/100, float64(deal.RealizedCents)/100, probabilityLabel(deal.Probability), deal.NextAction))
 		return nil
 	})
 	if err != nil {
@@ -412,6 +416,8 @@ func (s *Service) Forecast() (Forecast, error) {
 			"Weighted value is value × probability. It is a planning number, not a commitment or a forecast of revenue.",
 			"Partnered counts as won, Declined and Archived are excluded from the open pipeline.",
 			"Currencies are never added together: mixed pipelines are reported per currency.",
+			"Contracted value counts only deals whose opportunity has a signed agreement; realized value is what the operator records as received.",
+			"Realized figures are operator inputs, not audited invoices or bank records.",
 		},
 	}
 
@@ -423,6 +429,12 @@ func (s *Service) Forecast() (Forecast, error) {
 	opportunityStage := map[string]Stage{}
 	for _, opportunity := range snapshot.Opportunities {
 		opportunityStage[opportunity.ID] = opportunity.Stage
+	}
+	signed := map[string]bool{}
+	for _, negotiation := range snapshot.Negotiations {
+		if negotiation.Status == NegotiationSigned {
+			signed[negotiation.OpportunityID] = true
+		}
 	}
 
 	for _, deal := range snapshot.Deals {
@@ -455,6 +467,14 @@ func (s *Service) Forecast() (Forecast, error) {
 			currencies[currency] = bucket
 		}
 		bucket.Deals++
+		bucket.RealizedCents += deal.RealizedCents
+		if signed[deal.OpportunityID] {
+			report.ContractsSigned++
+			bucket.ContractedCents += deal.ValueCents
+		}
+		if deal.RealizedCents > 0 && deal.ValueCents > 0 && deal.RealizedCents > deal.ValueCents {
+			report.Warnings = append(report.Warnings, "realized value exceeds the recorded contract value for "+deal.OpportunityID+"; both figures are operator inputs")
+		}
 
 		switch {
 		case stage == StagePartnered:
@@ -483,12 +503,17 @@ func (s *Service) Forecast() (Forecast, error) {
 		}
 	}
 	for _, bucket := range currencies {
+		bucket.VarianceCents = bucket.ContractedCents - bucket.RealizedCents
 		report.Currencies = append(report.Currencies, *bucket)
 	}
 	sort.SliceStable(report.Currencies, func(i, j int) bool { return report.Currencies[i].Currency < report.Currencies[j].Currency })
 	if len(report.Currencies) == 1 {
 		total := report.Currencies[0].WeightedCents
+		contracted := report.Currencies[0].ContractedCents
+		realized := report.Currencies[0].RealizedCents
 		report.WeightedTotalCents = &total
+		report.ContractedTotalCents = &contracted
+		report.RealizedTotalCents = &realized
 		report.Currency = report.Currencies[0].Currency
 	}
 	if len(report.Currencies) > 1 {

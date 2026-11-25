@@ -58,7 +58,16 @@ interface Forecast {
   open_deals: number;
   won_deals: number;
   by_stage: { stage: string; deals: number; open_value_cents: number; weighted_cents: number; default_probability: number; operator_probability_deals: number; closed: boolean }[];
-  currencies: { currency: string; deals: number; open_value_cents: number; weighted_cents: number; won_value_cents: number }[];
+  currencies: {
+    currency: string;
+    deals: number;
+    open_value_cents: number;
+    weighted_cents: number;
+    won_value_cents: number;
+    contracted_cents: number;
+    realized_cents: number;
+    variance_cents: number;
+  }[];
   weighted_total_cents?: number;
   currency?: string;
   deals_without_value: number;
@@ -134,6 +143,62 @@ interface CampaignPlan {
   };
 }
 
+interface WorkspaceSummary {
+  id: string;
+  name: string;
+  slug: string;
+  default: boolean;
+  opportunities: number;
+  drafts: number;
+  pending_approval: number;
+  audit_entries: number;
+  configured_mailboxes?: string[];
+  error?: string;
+}
+
+interface NextAction {
+  opportunity_id: string;
+  organization: string;
+  stage: string;
+  kind: string;
+  priority: number;
+  breakdown: { fit: number; urgency: number; value: number; momentum: number };
+  reasons?: string[];
+  action: string;
+  draft_id?: string;
+  overdue: boolean;
+}
+
+interface NextActionReport {
+  as_of: string;
+  actions: NextAction[];
+  criteria: string[];
+  warnings?: string[];
+  weights: { fit: number; urgency: number; value: number; momentum: number };
+}
+
+interface Negotiation {
+  id: string;
+  opportunity_id: string;
+  organization: string;
+  status: string;
+  terms?: string[];
+  counterparty_name?: string;
+  agreement_ref?: string;
+  signed_at?: string;
+  notes?: string;
+}
+
+interface MarketSignal {
+  id: string;
+  kind: string;
+  organization: string;
+  claim: string;
+  source: string;
+  impact?: string;
+  created_at: string;
+}
+
 const CATEGORIES = [
   'strategic_partnership',
   'technology_partnership',
@@ -162,8 +227,9 @@ const APPROACHES = [
 
 const TONES = ['professional', 'formal', 'friendly', 'direct'];
 
-async function call<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`/api/connect/partnership/${path}`, {
+async function request<T>(workspace: string, path: string, init?: RequestInit): Promise<T> {
+  const base = workspace ? `workspaces/${workspace}/partnership` : 'partnership';
+  const response = await fetch(`/api/connect/${base}/${path}`, {
     cache: 'no-store',
     ...init,
     headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
@@ -209,7 +275,31 @@ const inputClass =
 const buttonClass =
   'rounded border border-emerald-800 px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-emerald-400 hover:border-emerald-500 disabled:opacity-40';
 
-export default function BusinessDevPanel() {
+export default function BusinessDevPanel({ initialWorkspace = '' }: { initialWorkspace?: string }) {
+  const [workspace, setWorkspace] = useState(initialWorkspace);
+  const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
+  const [workspaceName, setWorkspaceName] = useState('');
+  const [actions, setActions] = useState<NextActionReport | null>(null);
+  const [actionSender, setActionSender] = useState('');
+  const [negotiations, setNegotiations] = useState<Negotiation[]>([]);
+  const [signals, setSignals] = useState<MarketSignal[]>([]);
+
+  // Negotiation editor
+  const [negOpportunity, setNegOpportunity] = useState('');
+  const [negStatus, setNegStatus] = useState('IN_DISCUSSION');
+  const [negTerms, setNegTerms] = useState('');
+  const [negCounterparty, setNegCounterparty] = useState('');
+  const [negCounterpartyRole, setNegCounterpartyRole] = useState('');
+  const [negRef, setNegRef] = useState('');
+  const [negSigned, setNegSigned] = useState('');
+  const [negNotes, setNegNotes] = useState('');
+
+  // Market signal editor
+  const [signalKind, setSignalKind] = useState('competitor');
+  const [signalOrg, setSignalOrg] = useState('');
+  const [signalClaim, setSignalClaim] = useState('');
+  const [signalSource, setSignalSource] = useState('');
+  const [signalImpact, setSignalImpact] = useState('');
   const [opportunities, setOpportunities] = useState<Opportunity[]>([]);
   const [deals, setDeals] = useState<Deal[]>([]);
   const [forecast, setForecast] = useState<Forecast | null>(null);
@@ -265,10 +355,40 @@ export default function BusinessDevPanel() {
   const [campaignOrg, setCampaignOrg] = useState('Omnibot Buddy');
   const [campaignPlan, setCampaignPlan] = useState<CampaignPlan['plan'] | null>(null);
 
+  // Every request below carries the active workspace, so switching tenants
+  // re-reads only that tenant's store.
+  const call = useCallback(
+    <T,>(path: string, init?: RequestInit) => request<T>(workspace, path, init),
+    [workspace],
+  );
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const response = await fetch('/api/connect/workspaces', { cache: 'no-store' });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data?.error ?? `workspace list failed with HTTP ${response.status}`);
+        setWorkspaces(data.workspaces ?? []);
+      } catch (err) {
+        setError((err as Error).message);
+      }
+    })();
+  }, [workspace]);
+
   const refresh = useCallback(async () => {
     try {
-      const [opportunityData, thesisData, dealData, forecastData, followUpData, proposalData, raiseData, campaignData] =
-        await Promise.all([
+      const [
+        opportunityData,
+        thesisData,
+        dealData,
+        forecastData,
+        followUpData,
+        proposalData,
+        raiseData,
+        campaignData,
+        negotiationData,
+        signalData,
+      ] = await Promise.all([
           call<{ opportunities: Opportunity[] }>('opportunities'),
           call<{ thesis: MatchReport['thesis']; configured: boolean }>('thesis'),
           call<{ deals: Deal[] }>('deals'),
@@ -277,6 +397,8 @@ export default function BusinessDevPanel() {
           call<{ proposals: Proposal[] }>('proposals'),
           call<{ raise: RaiseProfile; configured: boolean }>('raise'),
           call<{ campaigns: Campaign[] }>('campaigns'),
+          call<{ negotiations: Negotiation[] }>('negotiations'),
+          call<{ signals: MarketSignal[] }>('market-signals'),
         ]);
       setOpportunities(opportunityData.opportunities ?? []);
       setDeals(dealData.deals ?? []);
@@ -284,6 +406,8 @@ export default function BusinessDevPanel() {
       setFollowUps(followUpData.follow_ups ?? null);
       setProposals(proposalData.proposals ?? []);
       setCampaigns(campaignData.campaigns ?? []);
+      setNegotiations(negotiationData.negotiations ?? []);
+      setSignals(signalData.signals ?? []);
       setRaise(raiseData.configured ? raiseData.raise : null);
       if (thesisData.configured && thesisData.thesis) {
         setThesisName((current) => current || thesisData.thesis.name);
@@ -306,7 +430,7 @@ export default function BusinessDevPanel() {
     } catch (err) {
       setError((err as Error).message);
     }
-  }, []);
+  }, [call]);
 
   useEffect(() => {
     void refresh();
@@ -350,7 +474,7 @@ export default function BusinessDevPanel() {
     } finally {
       setBusy(null);
     }
-  }, [capabilities, minCompatibility, refresh, requireEvidence, sectors, thesisName]);
+  }, [call, capabilities, minCompatibility, refresh, requireEvidence, sectors, thesisName]);
 
   const runMatch = useCallback(async () => {
     setBusy('match');
@@ -365,7 +489,7 @@ export default function BusinessDevPanel() {
     } finally {
       setBusy(null);
     }
-  }, []);
+  }, [call]);
 
   const saveDeal = useCallback(async () => {
     if (!dealOpportunity) return;
@@ -393,7 +517,7 @@ export default function BusinessDevPanel() {
     } finally {
       setBusy(null);
     }
-  }, [dealAction, dealCurrency, dealDue, dealOpportunity, dealOwner, dealProbability, dealValue, refresh]);
+  }, [call, dealAction, dealCurrency, dealDue, dealOpportunity, dealOwner, dealProbability, dealValue, refresh]);
 
   const generateProposal = useCallback(async () => {
     if (!proposalOpportunity) return;
@@ -419,7 +543,7 @@ export default function BusinessDevPanel() {
     } finally {
       setBusy(null);
     }
-  }, [nextSteps, objectives, proposalOpportunity, refresh, scope, timeline]);
+  }, [call, nextSteps, objectives, proposalOpportunity, refresh, scope, timeline]);
 
   const saveRaise = useCallback(async () => {
     setBusy('raise');
@@ -445,7 +569,7 @@ export default function BusinessDevPanel() {
     } finally {
       setBusy(null);
     }
-  }, [raiseCurrency, raiseInstrument, raiseRound, raiseTarget, raiseTraction, raiseUse, refresh]);
+  }, [call, raiseCurrency, raiseInstrument, raiseRound, raiseTarget, raiseTraction, raiseUse, refresh]);
 
   const createCampaign = useCallback(async () => {
     setBusy('campaign');
@@ -475,7 +599,7 @@ export default function BusinessDevPanel() {
     } finally {
       setBusy(null);
     }
-  }, [campaignApproach, campaignCategory, campaignName, campaignOrg, campaignRole, campaignSender, campaignStage, campaignTone, refresh]);
+  }, [call, campaignApproach, campaignCategory, campaignName, campaignOrg, campaignRole, campaignSender, campaignStage, campaignTone, refresh]);
 
   const planCampaign = useCallback(
     async (campaign: Campaign) => {
@@ -496,8 +620,139 @@ export default function BusinessDevPanel() {
         setBusy(null);
       }
     },
-    [refresh],
+    [call, refresh],
   );
+
+  const createWorkspace = useCallback(async () => {
+    setBusy('workspace');
+    setError(null);
+    setNotice(null);
+    try {
+      const response = await fetch('/api/connect/workspaces', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: workspaceName.trim(), actor: 'console operator' }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data?.error ?? `workspace creation failed with HTTP ${response.status}`);
+      setWorkspaceName('');
+      setWorkspace(data.workspace.id);
+      setNotice(
+        `Workspace "${data.workspace.name}" created: its own encrypted records, mailbox authorizations and audit trail.`,
+      );
+      const listResponse = await fetch('/api/connect/workspaces', { cache: 'no-store' });
+      const listData = await listResponse.json();
+      setWorkspaces(listData.workspaces ?? []);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  }, [workspaceName]);
+
+  const rankActions = useCallback(async () => {
+    setBusy('actions');
+    setError(null);
+    setNotice(null);
+    try {
+      const data = await call<{ next_actions: NextActionReport }>('next-actions', { method: 'POST', body: '{}' });
+      setActions(data.next_actions);
+      setNotice(`${data.next_actions.actions.length} action(s) ranked from recorded facts.`);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  }, [call]);
+
+  const prepareAction = useCallback(
+    async (opportunityId: string) => {
+      setBusy(`prepare-${opportunityId}`);
+      setError(null);
+      setNotice(null);
+      try {
+        const data = await call<{ draft: { id: string; recipient_email: string; status: string } }>(
+          'next-actions/prepare',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              opportunity_id: opportunityId,
+              sender_name: (actionSender || campaignSender).trim(),
+              sender_role: campaignRole.trim(),
+              sender_organization: campaignOrg.trim(),
+              actor: 'console operator',
+            }),
+          },
+        );
+        setNotice(
+          `Draft ${data.draft.id} prepared for ${data.draft.recipient_email}. It is ${data.draft.status}: a named person must approve it before anything is sent.`,
+        );
+        await refresh();
+      } catch (err) {
+        setError((err as Error).message);
+      } finally {
+        setBusy(null);
+      }
+    },
+    [actionSender, call, campaignOrg, campaignRole, campaignSender, refresh],
+  );
+
+  const recordNegotiation = useCallback(async () => {
+    if (!negOpportunity) return;
+    setBusy('negotiation');
+    setError(null);
+    setNotice(null);
+    try {
+      const data = await call<{ negotiation: Negotiation }>(`negotiations/${negOpportunity}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          status: negStatus,
+          terms: splitLines(negTerms),
+          counterparty_name: negCounterparty.trim(),
+          counterparty_role: negCounterpartyRole.trim(),
+          agreement_ref: negRef.trim(),
+          signed_at: toTimestamp(negSigned),
+          notes: negNotes.trim(),
+          actor: 'console operator',
+        }),
+      });
+      setNotice(`${data.negotiation.organization}: negotiation recorded as ${data.negotiation.status}.`);
+      await refresh();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  }, [call, negCounterparty, negCounterpartyRole, negNotes, negOpportunity, negRef, negSigned, negStatus, negTerms, refresh]);
+
+  const addSignal = useCallback(async () => {
+    setBusy('signal');
+    setError(null);
+    setNotice(null);
+    try {
+      await call('market-signals', {
+        method: 'POST',
+        body: JSON.stringify({
+          kind: signalKind,
+          organization: signalOrg.trim(),
+          claim: signalClaim.trim(),
+          source: signalSource.trim(),
+          impact: signalImpact.trim(),
+          actor: 'console operator',
+        }),
+      });
+      setSignalOrg('');
+      setSignalClaim('');
+      setSignalSource('');
+      setSignalImpact('');
+      setNotice('Signal recorded with its source. An observation without a source is refused.');
+      await refresh();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  }, [call, refresh, signalClaim, signalImpact, signalKind, signalOrg, signalSource]);
 
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-6xl flex-col gap-4 p-4 font-mono text-emerald-400">
@@ -527,6 +782,42 @@ export default function BusinessDevPanel() {
           </Link>
         </div>
       </header>
+
+      <section className="flex flex-wrap items-center gap-2 rounded border border-zinc-900 bg-zinc-950/60 p-3">
+        <span className="text-[10px] uppercase tracking-widest text-zinc-500">Workspace</span>
+        <select
+          value={workspace || 'default'}
+          onChange={(event) => setWorkspace(event.target.value === 'default' ? '' : event.target.value)}
+          className={inputClass}
+        >
+          <option value="default">Default workspace</option>
+          {workspaces
+            .filter((item) => !item.default)
+            .map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.name} · {item.opportunities} org(s) · {item.pending_approval} pending
+              </option>
+            ))}
+        </select>
+        <input
+          value={workspaceName}
+          onChange={(event) => setWorkspaceName(event.target.value)}
+          placeholder="New workspace name"
+          className={inputClass}
+        />
+        <button
+          type="button"
+          disabled={busy !== null || workspaceName.trim() === ''}
+          onClick={() => void createWorkspace()}
+          className={buttonClass}
+        >
+          {busy === 'workspace' ? 'Creating…' : 'Create workspace'}
+        </button>
+        <span className="text-[10px] leading-relaxed text-zinc-600">
+          Every workspace has its own encrypted records, mailbox authorizations and audit trail. The outreach page
+          (/partnership) always operates the default workspace.
+        </span>
+      </section>
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         {[
@@ -725,6 +1016,8 @@ export default function BusinessDevPanel() {
                   <th>Open value</th>
                   <th>Weighted</th>
                   <th>Won</th>
+                  <th>Contracted</th>
+                  <th>Realized</th>
                 </tr>
               </thead>
               <tbody className="text-zinc-300">
@@ -735,6 +1028,8 @@ export default function BusinessDevPanel() {
                     <td>{money(row.open_value_cents, row.currency)}</td>
                     <td>{money(row.weighted_cents, row.currency)}</td>
                     <td>{money(row.won_value_cents, row.currency)}</td>
+                    <td>{money(row.contracted_cents, row.currency)}</td>
+                    <td>{money(row.realized_cents, row.currency)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -1015,6 +1310,189 @@ export default function BusinessDevPanel() {
             </Link>
           </div>
         )}
+      </section>
+
+      <section className="flex flex-col gap-2 rounded border border-zinc-900 bg-zinc-950/40 p-3">
+        <h2 className="text-[11px] font-bold uppercase tracking-widest text-zinc-400">7 · Next best actions</h2>
+        <p className="text-[10px] text-zinc-600">
+          Priority is computed from recorded fit, urgency, value and momentum. The queue writes nothing and sends
+          nothing; preparing a draft still leaves it PENDING_APPROVAL.
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={busy !== null}
+            onClick={() => void rankActions()}
+            className={buttonClass}
+          >
+            {busy === 'actions' ? 'Ranking…' : 'Rank next actions'}
+          </button>
+          <input
+            value={actionSender}
+            onChange={(event) => setActionSender(event.target.value)}
+            placeholder="Sender name for prepared drafts"
+            className={inputClass}
+          />
+        </div>
+        {actions && (
+          <div className="rounded border border-zinc-800 bg-black p-2 text-xs">
+            {(actions.warnings ?? []).map((warning) => (
+              <p key={warning} className="text-[11px] text-amber-400">
+                ! {warning}
+              </p>
+            ))}
+            <ul className="mt-1 flex flex-col gap-2">
+              {actions.actions.map((action) => (
+                <li key={`${action.opportunity_id}-${action.kind}`} className="rounded border border-zinc-900 p-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="rounded border border-cyan-800 px-1.5 py-0.5 text-[10px] text-cyan-300">
+                      {action.priority}
+                    </span>
+                    <span className="text-zinc-100">{action.organization}</span>
+                    <span className="text-zinc-500">{action.kind.replace(/_/g, ' ')}</span>
+                    <span className="text-zinc-600">{action.stage}</span>
+                    <span className="text-[10px] text-zinc-600">
+                      fit {action.breakdown.fit} · urgency {action.breakdown.urgency} · value {action.breakdown.value} ·
+                      momentum {action.breakdown.momentum}
+                    </span>
+                    {!['send_approved_draft', 'approve_or_edit_draft', 'record_realized_revenue', 'advance_negotiation', 'close_research_gap'].includes(
+                      action.kind,
+                    ) && (
+                      <button
+                        type="button"
+                        disabled={busy !== null}
+                        onClick={() => void prepareAction(action.opportunity_id)}
+                        className="ml-auto rounded border border-emerald-900 px-2 py-0.5 text-[10px] text-emerald-400 hover:border-emerald-600 disabled:opacity-40"
+                      >
+                        {busy === `prepare-${action.opportunity_id}` ? 'Preparing…' : 'Prepare draft'}
+                      </button>
+                    )}
+                  </div>
+                  <p className="mt-1 text-[11px] text-zinc-300">{action.action}</p>
+                  {(action.reasons ?? []).map((reason) => (
+                    <p key={reason} className="text-[10px] text-zinc-600">
+                      + {reason}
+                    </p>
+                  ))}
+                </li>
+              ))}
+            </ul>
+            <details className="mt-2 text-[10px] text-zinc-500">
+              <summary className="cursor-pointer text-zinc-400">How priority is computed</summary>
+              <ul className="mt-1 list-disc pl-4">
+                {actions.criteria.map((criterion) => (
+                  <li key={criterion}>{criterion}</li>
+                ))}
+              </ul>
+            </details>
+          </div>
+        )}
+      </section>
+
+      <section className="flex flex-col gap-2 rounded border border-zinc-900 bg-zinc-950/40 p-3">
+        <h2 className="text-[11px] font-bold uppercase tracking-widest text-zinc-400">8 · Negotiations and agreements</h2>
+        <div className="grid gap-2 sm:grid-cols-3">
+          <select value={negOpportunity} onChange={(event) => setNegOpportunity(event.target.value)} className={inputClass}>
+            <option value="">select opportunity</option>
+            {opportunities.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.organization}
+              </option>
+            ))}
+          </select>
+          <select value={negStatus} onChange={(event) => setNegStatus(event.target.value)} className={inputClass}>
+            {['PREPARING', 'IN_DISCUSSION', 'TERMS_PROPOSED', 'AGREEMENT_SIGNED', 'STALLED', 'ABANDONED'].map((item) => (
+              <option key={item} value={item}>
+                {item.replace(/_/g, ' ')}
+              </option>
+            ))}
+          </select>
+          <input
+            value={negCounterparty}
+            onChange={(event) => setNegCounterparty(event.target.value)}
+            placeholder="Counterparty signatory"
+            className={inputClass}
+          />
+          <input
+            value={negCounterpartyRole}
+            onChange={(event) => setNegCounterpartyRole(event.target.value)}
+            placeholder="Counterparty role"
+            className={inputClass}
+          />
+          <input value={negRef} onChange={(event) => setNegRef(event.target.value)} placeholder="Agreement reference (required when signed)" className={inputClass} />
+          <input value={negSigned} onChange={(event) => setNegSigned(event.target.value)} placeholder="Signed date (YYYY-MM-DD)" className={inputClass} />
+        </div>
+        <textarea
+          value={negTerms}
+          onChange={(event) => setNegTerms(event.target.value)}
+          rows={2}
+          placeholder="Agreed or discussed terms — one per line"
+          className={inputClass}
+        />
+        <input value={negNotes} onChange={(event) => setNegNotes(event.target.value)} placeholder="Notes" className={inputClass} />
+        <button
+          type="button"
+          disabled={busy !== null || !negOpportunity}
+          onClick={() => void recordNegotiation()}
+          className={`self-start ${buttonClass}`}
+        >
+          {busy === 'negotiation' ? 'Saving…' : 'Save negotiation'}
+        </button>
+        <p className="text-[10px] text-zinc-600">
+          Marking an agreement signed moves that opportunity to PARTNERED and requires a reference plus at least one
+          recorded term.
+        </p>
+        <ul className="flex flex-col gap-1">
+          {negotiations.map((item) => (
+            <li key={item.id} className="rounded border border-zinc-900 bg-black px-2 py-1 text-[11px]">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-zinc-200">{item.organization}</span>
+                <span className="rounded border border-zinc-700 px-1.5 py-0.5 text-[10px] text-zinc-400">{item.status}</span>
+                {item.agreement_ref && <span className="text-cyan-600">{item.agreement_ref}</span>}
+                {item.signed_at && <span className="text-zinc-600">signed {day(item.signed_at)}</span>}
+              </div>
+              {(item.terms ?? []).length > 0 && <p className="text-zinc-500">{(item.terms ?? []).join(' · ')}</p>}
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <section className="flex flex-col gap-2 rounded border border-zinc-900 bg-zinc-950/40 p-3">
+        <h2 className="text-[11px] font-bold uppercase tracking-widest text-zinc-400">9 · Market and competitor signals</h2>
+        <div className="grid gap-2 sm:grid-cols-3">
+          <select value={signalKind} onChange={(event) => setSignalKind(event.target.value)} className={inputClass}>
+            {['competitor', 'market', 'funding', 'regulation', 'customer'].map((item) => (
+              <option key={item} value={item}>
+                {item}
+              </option>
+            ))}
+          </select>
+          <input value={signalOrg} onChange={(event) => setSignalOrg(event.target.value)} placeholder="Organization" className={inputClass} />
+          <input value={signalSource} onChange={(event) => setSignalSource(event.target.value)} placeholder="Source URL (required)" className={inputClass} />
+        </div>
+        <input value={signalClaim} onChange={(event) => setSignalClaim(event.target.value)} placeholder="What was observed" className={inputClass} />
+        <input value={signalImpact} onChange={(event) => setSignalImpact(event.target.value)} placeholder="Why it matters to ISI" className={inputClass} />
+        <button
+          type="button"
+          disabled={busy !== null || signalOrg.trim() === '' || signalClaim.trim() === '' || signalSource.trim() === ''}
+          onClick={() => void addSignal()}
+          className={`self-start ${buttonClass}`}
+        >
+          {busy === 'signal' ? 'Saving…' : 'Record signal'}
+        </button>
+        <ul className="flex flex-col gap-1">
+          {signals.map((item) => (
+            <li key={item.id} className="rounded border border-zinc-900 bg-black px-2 py-1 text-[11px]">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-cyan-300">{item.kind}</span>
+                <span className="text-zinc-200">{item.organization}</span>
+                <span className="text-zinc-600">{item.source}</span>
+              </div>
+              <p className="text-zinc-400">{item.claim}</p>
+              {item.impact && <p className="text-[10px] text-zinc-600">impact: {item.impact}</p>}
+            </li>
+          ))}
+        </ul>
       </section>
     </div>
   );

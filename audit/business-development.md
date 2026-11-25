@@ -194,7 +194,15 @@ forecast from the connector.
 
 ---
 
-## 6. Rollback
+## 6. Successor checkpoint
+
+`autonomous-growth-v1` adds multi-tenant workspaces, negotiation and agreement
+records, expected-versus-realized financial tracking, attributed market signals
+and a next-best-action queue on top of this layer. It extends the forecasts
+reported here (`contracted_cents`, `realized_cents`, `variance_cents`) without
+changing the existing fields. See `audit/autonomous-growth.md`.
+
+## 7. Rollback
 
 `partnership-v1` (`97ad953`) remains the verified checkpoint. To return to it:
 

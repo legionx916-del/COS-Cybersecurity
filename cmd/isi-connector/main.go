@@ -27,10 +27,12 @@ import (
 const minTokenBytes = 16
 
 type server struct {
-	engine      *aiconnect.Engine
-	outreach    *partnership.Service
-	outreachErr error
-	token       string
+	engine        *aiconnect.Engine
+	outreach      *partnership.Service
+	outreachErr   error
+	workspaces    *partnership.WorkspaceRegistry
+	workspacesErr error
+	token         string
 }
 
 func main() {
@@ -79,7 +81,28 @@ func main() {
 		)
 	}
 
-	srv := &server{engine: engine, outreach: outreach, outreachErr: outreachErr, token: token}
+	// Workspaces give each business its own encrypted record file, mailbox
+	// authorizations and audit trail. A broken workspace index disables the
+	// tenant API only; the default workspace keeps working.
+	workspaceDir := envOr("ISI_WORKSPACE_DIR", filepath.Join("data", "workspaces"))
+	workspaceIndexPath := envOr("ISI_WORKSPACE_INDEX", filepath.Join("data", "workspaces.enc.json"))
+	workspaces, workspacesErr := partnership.NewWorkspaceRegistry(
+		workspaceIndexPath, workspaceDir, partnershipPath, key,
+		partnership.WorkspaceOptions{Reasoner: partnership.NewEngineReasoner(engine)},
+	)
+	if workspacesErr != nil {
+		log.Printf("Warning: workspace registry disabled: %v", workspacesErr)
+		workspaces = nil
+	}
+
+	srv := &server{
+		engine:        engine,
+		outreach:      outreach,
+		outreachErr:   outreachErr,
+		workspaces:    workspaces,
+		workspacesErr: workspacesErr,
+		token:         token,
+	}
 
 	addr := envOr("ISI_CONNECTOR_ADDR", "127.0.0.1") + ":" + envOr("ISI_CONNECTOR_PORT", "8610")
 	httpServer := &http.Server{
@@ -92,8 +115,8 @@ func main() {
 	}
 
 	health := engine.Health()
-	log.Printf("ISI connector listening on %s (%d profiles, %d ready, credential store %s, config %s, partnership store %s)",
-		addr, health.Total, health.Ready, storePath, configPath, partnershipPath)
+	log.Printf("ISI connector listening on %s (%d profiles, %d ready, credential store %s, config %s, partnership store %s, workspace index %s)",
+		addr, health.Total, health.Ready, storePath, configPath, partnershipPath, workspaceIndexPath)
 
 	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("Fatal: connector listener failed: %v", err)

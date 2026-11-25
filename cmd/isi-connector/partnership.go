@@ -36,6 +36,10 @@ func (s *server) registerPartnership(mux *http.ServeMux) {
 	// Business development and relationship intelligence extend this module on
 	// the same connector, store and approval gate.
 	s.registerBusinessDevelopment(mux)
+	s.registerGrowth(mux)
+
+	// Multi-tenant workspaces mount the whole module again per tenant.
+	s.registerWorkspaces(mux)
 }
 
 func (s *server) outreachReady(w http.ResponseWriter) bool {

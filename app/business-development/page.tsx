@@ -8,10 +8,16 @@ export const metadata: Metadata = {
 
 export const dynamic = 'force-dynamic';
 
-export default function BusinessDevelopmentPage() {
+export default async function BusinessDevelopmentPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ ws?: string }>;
+}) {
+  const params = await searchParams;
+  const workspace = typeof params.ws === 'string' ? params.ws : '';
   return (
     <main className="min-h-dvh w-full bg-black">
-      <BusinessDevPanel />
+      <BusinessDevPanel initialWorkspace={workspace === 'default' ? '' : workspace} />
     </main>
   );
 }

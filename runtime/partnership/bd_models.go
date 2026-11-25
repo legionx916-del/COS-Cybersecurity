@@ -118,6 +118,7 @@ type MatchReport struct {
 type Deal struct {
 	OpportunityID string     `json:"opportunity_id"`
 	ValueCents    int64      `json:"value_cents"`
+	RealizedCents int64      `json:"realized_cents"`
 	Currency      string     `json:"currency"`
 	Probability   *int       `json:"probability,omitempty"`
 	CloseDate     *time.Time `json:"close_date,omitempty"`
@@ -133,6 +134,7 @@ type Deal struct {
 type DealInput struct {
 	OpportunityID string     `json:"opportunity_id"`
 	ValueCents    int64      `json:"value_cents"`
+	RealizedCents int64      `json:"realized_cents"`
 	Currency      string     `json:"currency,omitempty"`
 	Probability   *int       `json:"probability,omitempty"`
 	CloseDate     *time.Time `json:"close_date,omitempty"`
@@ -155,29 +157,37 @@ type StageForecast struct {
 }
 
 // CurrencyForecast keeps mixed currencies separate instead of adding them.
+// Contracted value comes from deals whose opportunity has a signed agreement;
+// realized value is what the operator records as actually received.
 type CurrencyForecast struct {
-	Currency       string `json:"currency"`
-	Deals          int    `json:"deals"`
-	OpenValueCents int64  `json:"open_value_cents"`
-	WeightedCents  int64  `json:"weighted_cents"`
-	WonValueCents  int64  `json:"won_value_cents"`
+	Currency        string `json:"currency"`
+	Deals           int    `json:"deals"`
+	OpenValueCents  int64  `json:"open_value_cents"`
+	WeightedCents   int64  `json:"weighted_cents"`
+	WonValueCents   int64  `json:"won_value_cents"`
+	ContractedCents int64  `json:"contracted_cents"`
+	RealizedCents   int64  `json:"realized_cents"`
+	VarianceCents   int64  `json:"variance_cents"`
 }
 
 // Forecast is a planning number built only from operator-entered values and
 // documented stage probabilities. It is not a commitment.
 type Forecast struct {
-	AsOf               time.Time          `json:"as_of"`
-	Deals              int                `json:"deals"`
-	OpenDeals          int                `json:"open_deals"`
-	WonDeals           int                `json:"won_deals"`
-	ByStage            []StageForecast    `json:"by_stage"`
-	Currencies         []CurrencyForecast `json:"currencies"`
-	WeightedTotalCents *int64             `json:"weighted_total_cents,omitempty"`
-	Currency           string             `json:"currency,omitempty"`
-	MissingValue       int                `json:"deals_without_value"`
-	NextActionsDue     int                `json:"next_actions_due"`
-	Assumptions        []string           `json:"assumptions"`
-	Warnings           []string           `json:"warnings,omitempty"`
+	AsOf                 time.Time          `json:"as_of"`
+	Deals                int                `json:"deals"`
+	OpenDeals            int                `json:"open_deals"`
+	WonDeals             int                `json:"won_deals"`
+	ByStage              []StageForecast    `json:"by_stage"`
+	Currencies           []CurrencyForecast `json:"currencies"`
+	WeightedTotalCents   *int64             `json:"weighted_total_cents,omitempty"`
+	Currency             string             `json:"currency,omitempty"`
+	ContractsSigned      int                `json:"contracts_signed"`
+	ContractedTotalCents *int64             `json:"contracted_total_cents,omitempty"`
+	RealizedTotalCents   *int64             `json:"realized_total_cents,omitempty"`
+	MissingValue         int                `json:"deals_without_value"`
+	NextActionsDue       int                `json:"next_actions_due"`
+	Assumptions          []string           `json:"assumptions"`
+	Warnings             []string           `json:"warnings,omitempty"`
 }
 
 // FollowUp is one relationship action that is due or overdue.

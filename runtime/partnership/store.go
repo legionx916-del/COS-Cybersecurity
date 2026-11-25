@@ -32,6 +32,11 @@ type state struct {
 	Proposals []Proposal    `json:"proposals,omitempty"`
 	Campaigns []Campaign    `json:"campaigns,omitempty"`
 	Raise     *RaiseProfile `json:"raise,omitempty"`
+
+	// Growth layer: negotiations and attributed market observations. Optional,
+	// so a store written by an earlier checkpoint still loads.
+	Negotiations []Negotiation  `json:"negotiations,omitempty"`
+	Signals      []MarketSignal `json:"signals,omitempty"`
 }
 
 // Store persists partnership records. Update is transactional: if fn returns an
