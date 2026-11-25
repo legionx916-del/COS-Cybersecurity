@@ -307,6 +307,58 @@ func (r *WorkspaceRegistry) Service(id string) (*Service, error) {
 // DefaultService is the service for the pre-existing single-tenant install.
 func (r *WorkspaceRegistry) DefaultService() (*Service, error) { return r.Service("default") }
 
+// Rotate re-encrypts one workspace's store under a fresh data key. The cached
+// service is dropped so the next request opens the rotated file.
+func (r *WorkspaceRegistry) Rotate(id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		id = "default"
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if id != "default" {
+		index, err := r.load()
+		if err != nil {
+			return err
+		}
+		found := false
+		for _, workspace := range index.Workspaces {
+			if workspace.ID == id {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("%w: workspace %q", ErrNotFound, id)
+		}
+	}
+	store, err := NewEncryptedStore(r.storePath(id), r.key)
+	if err != nil {
+		return err
+	}
+	if err := store.Rotate(); err != nil {
+		return err
+	}
+	delete(r.services, id)
+	return nil
+}
+
+// KeyID reports the active data-key fingerprint for one workspace, so rotation
+// and key independence are observable without exposing key material.
+func (r *WorkspaceRegistry) KeyID(id string) (string, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		id = "default"
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	store, err := NewEncryptedStore(r.storePath(id), r.key)
+	if err != nil {
+		return "", err
+	}
+	return store.KeyID(), nil
+}
+
 var nonSlug = regexp.MustCompile(`[^a-z0-9]+`)
 
 func slugify(value string) string {

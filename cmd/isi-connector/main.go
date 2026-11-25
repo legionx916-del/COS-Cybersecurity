@@ -21,18 +21,22 @@ import (
 	"time"
 
 	"COS-Cybersecurity/runtime/aiconnect"
+	"COS-Cybersecurity/runtime/identity"
 	"COS-Cybersecurity/runtime/partnership"
 )
 
 const minTokenBytes = 16
 
 type server struct {
-	engine        *aiconnect.Engine
-	outreach      *partnership.Service
-	outreachErr   error
-	workspaces    *partnership.WorkspaceRegistry
-	workspacesErr error
-	token         string
+	engine         *aiconnect.Engine
+	outreach       *partnership.Service
+	outreachErr    error
+	workspaces     *partnership.WorkspaceRegistry
+	workspacesErr  error
+	identity       *identity.Service
+	identityErr    error
+	requireSession bool
+	token          string
 }
 
 func main() {
@@ -95,13 +99,42 @@ func main() {
 		workspaces = nil
 	}
 
+	// Identity and trust: users, revocable sessions, workspace memberships. The
+	// business modules keep working when this layer is unavailable, but user
+	// authentication says so rather than silently allowing access.
+	identityPath := envOr("ISI_IDENTITY_STORE", filepath.Join("data", "identity.enc.json"))
+	identityService, identityErr := identity.NewService(identityPath, key, identity.Options{})
+	if identityErr != nil {
+		log.Printf("Warning: identity layer disabled: %v", identityErr)
+		identityService = nil
+	}
+	requireSession := strings.EqualFold(strings.TrimSpace(os.Getenv("ISI_REQUIRE_SESSION")), "true")
+	if identityService != nil {
+		if hasUsers, err := identityService.HasUsers(); err == nil && !hasUsers {
+			ownerEmail := strings.TrimSpace(os.Getenv("ISI_OWNER_EMAIL"))
+			ownerPassword := os.Getenv("ISI_OWNER_PASSWORD")
+			if ownerEmail != "" && ownerPassword != "" {
+				if _, err := identityService.Bootstrap(ownerEmail, envOr("ISI_OWNER_NAME", "Installation owner"), ownerPassword); err != nil {
+					log.Printf("Warning: identity owner bootstrap failed: %v", err)
+				} else {
+					log.Printf("Identity: created the first owner for %s", ownerEmail)
+				}
+			} else {
+				log.Printf("Identity: no users yet; create the first owner with POST /v1/auth/bootstrap or set ISI_OWNER_EMAIL and ISI_OWNER_PASSWORD")
+			}
+		}
+	}
+
 	srv := &server{
-		engine:        engine,
-		outreach:      outreach,
-		outreachErr:   outreachErr,
-		workspaces:    workspaces,
-		workspacesErr: workspacesErr,
-		token:         token,
+		engine:         engine,
+		outreach:       outreach,
+		outreachErr:    outreachErr,
+		workspaces:     workspaces,
+		workspacesErr:  workspacesErr,
+		identity:       identityService,
+		identityErr:    identityErr,
+		requireSession: requireSession,
+		token:          token,
 	}
 
 	addr := envOr("ISI_CONNECTOR_ADDR", "127.0.0.1") + ":" + envOr("ISI_CONNECTOR_PORT", "8610")
@@ -150,7 +183,10 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("POST /v1/orchestrate", s.handleOrchestrate)
 	mux.HandleFunc("GET /v1/profiles/{id}/diagnostics", s.handleDiagnostics)
 	s.registerPartnership(mux)
-	return s.requireToken(mux)
+	s.registerIdentity(mux)
+	// Identity decides who may call the business modules; the connector token
+	// remains the transport credential in front of everything.
+	return s.requireToken(s.requireIdentity(mux))
 }
 
 func (s *server) requireToken(next http.Handler) http.Handler {

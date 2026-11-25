@@ -4,7 +4,9 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -98,17 +100,31 @@ type envelope struct {
 	Version int    `json:"version"`
 	Cipher  string `json:"cipher"`
 	Data    string `json:"data"`
+	// WrappedKey and WrapNonce implement envelope encryption: every store file
+	// gets its own random data key, wrapped by the master key. That makes each
+	// workspace's data key independent, lets rotation be a single atomic file
+	// write, and keeps older files (which have neither field) readable.
+	WrappedKey string `json:"wrapped_key,omitempty"`
+	WrapNonce  string `json:"wrap_nonce,omitempty"`
 }
 
-const storeAAD = "cos-isi-partnership-store-v1"
+const (
+	storeAAD    = "cos-isi-partnership-store-v1"
+	storeKeyAAD = "cos-isi-partnership-store-key-v1"
+)
 
 // EncryptedStore is an AES-256-GCM encrypted document store. Contacts, notes and
 // provider tokens are personal data, so the file is never written in clear.
+//
+// Data is encrypted with a per-file data key (DEK); the DEK is wrapped with the
+// master key held by the process. A legacy file without a wrapped key is read
+// with the master key and migrated on the next write.
 type EncryptedStore struct {
-	mu   sync.Mutex
-	path string
-	aead cipher.AEAD
-	key  []byte
+	mu     sync.Mutex
+	path   string
+	master cipher.AEAD
+	key    []byte
+	dek    []byte
 }
 
 // NewEncryptedStore creates (or opens) a store at path with a 32-byte key.
@@ -129,7 +145,7 @@ func NewEncryptedStore(path string, key []byte) (*EncryptedStore, error) {
 			return nil, fmt.Errorf("create partnership directory: %w", err)
 		}
 	}
-	store := &EncryptedStore{path: path, aead: aead, key: append([]byte(nil), key...)}
+	store := &EncryptedStore{path: path, master: aead, key: append([]byte(nil), key...)}
 	// Load once so a wrong key or a corrupt file fails at startup, not after the
 	// first write (which would otherwise overwrite the existing records).
 	if _, err := store.load(); err != nil {
@@ -160,7 +176,52 @@ func (s *EncryptedStore) load() (*state, error) {
 	if len(blob) < 12 {
 		return nil, errors.New("partnership store is truncated")
 	}
-	plain, err := s.aead.Open(nil, blob[:12], blob[12:], []byte(storeAAD))
+
+	// Wrapped-key envelope: unwrap the per-file data key first.
+	if env.WrappedKey != "" {
+		wrapped, err := base64.StdEncoding.DecodeString(env.WrappedKey)
+		if err != nil {
+			return nil, err
+		}
+		nonce, err := base64.StdEncoding.DecodeString(env.WrapNonce)
+		if err != nil {
+			return nil, err
+		}
+		if len(wrapped) < 12 || len(nonce) != 12 {
+			return nil, errors.New("partnership store has a malformed wrapped key")
+		}
+		dek, err := s.master.Open(nil, nonce, wrapped, []byte(storeKeyAAD))
+		if err != nil {
+			return nil, errors.New("partnership store data key could not be unwrapped (wrong master key or corrupt file)")
+		}
+		if len(dek) != 32 {
+			return nil, errors.New("partnership store data key has the wrong length")
+		}
+		block, err := aes.NewCipher(dek)
+		if err != nil {
+			return nil, err
+		}
+		aead, err := cipher.NewGCM(block)
+		if err != nil {
+			return nil, err
+		}
+		plain, err := aead.Open(nil, blob[:12], blob[12:], []byte(storeAAD))
+		if err != nil {
+			return nil, errors.New("partnership store could not be decrypted (corrupt file)")
+		}
+		s.dek = append([]byte(nil), dek...)
+		out := emptyState()
+		if err := json.Unmarshal(plain, out); err != nil {
+			return nil, err
+		}
+		if out.Accounts == nil {
+			out.Accounts = map[string]EmailAccount{}
+		}
+		return out, nil
+	}
+
+	// Legacy file: encrypted directly with the master key.
+	plain, err := s.master.Open(nil, blob[:12], blob[12:], []byte(storeAAD))
 	if err != nil {
 		return nil, errors.New("partnership store could not be decrypted (wrong master key or corrupt file)")
 	}
@@ -179,12 +240,40 @@ func (s *EncryptedStore) save(data *state) error {
 	if err != nil {
 		return err
 	}
+	if s.dek == nil {
+		// First write (new or legacy file): mint a per-file data key and wrap it
+		// with the master key.
+		dek := make([]byte, 32)
+		if _, err := rand.Read(dek); err != nil {
+			return err
+		}
+		s.dek = dek
+	}
+	block, err := aes.NewCipher(s.dek)
+	if err != nil {
+		return err
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return err
+	}
 	nonce := make([]byte, 12)
 	if _, err := rand.Read(nonce); err != nil {
 		return err
 	}
-	sealed := s.aead.Seal(nil, nonce, plain, []byte(storeAAD))
-	env := envelope{Version: 1, Cipher: "aes-256-gcm", Data: base64.StdEncoding.EncodeToString(append(nonce, sealed...))}
+	sealed := aead.Seal(nil, nonce, plain, []byte(storeAAD))
+	wrapNonce := make([]byte, 12)
+	if _, err := rand.Read(wrapNonce); err != nil {
+		return err
+	}
+	wrapped := s.master.Seal(nil, wrapNonce, s.dek, []byte(storeKeyAAD))
+	env := envelope{
+		Version:    2,
+		Cipher:     "aes-256-gcm",
+		Data:       base64.StdEncoding.EncodeToString(append(nonce, sealed...)),
+		WrappedKey: base64.StdEncoding.EncodeToString(wrapped),
+		WrapNonce:  base64.StdEncoding.EncodeToString(wrapNonce),
+	}
 	out, err := json.MarshalIndent(env, "", "  ")
 	if err != nil {
 		return err
@@ -197,6 +286,94 @@ func (s *EncryptedStore) save(data *state) error {
 		return err
 	}
 	return os.Rename(tmp, s.path)
+}
+
+// Rotate re-encrypts the store under a fresh per-file data key. It is a single
+// atomic write: the file is either fully readable with the old key or fully
+// readable with the new one.
+func (s *EncryptedStore) Rotate() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current, err := s.load()
+	if err != nil {
+		return err
+	}
+	s.dek = nil
+	return s.save(current)
+}
+
+// KeyID is a short, non-secret fingerprint of the active data key. It exists so
+// an operator (or a test) can see that two stores do not share a key.
+func (s *EncryptedStore) KeyID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.dek == nil {
+		return "legacy-master-key"
+	}
+	sum := sha256.Sum256(s.dek)
+	return hex.EncodeToString(sum[:6])
+}
+
+// StoreSummary is a read-only inventory of one encrypted store. The upkeep and
+// preservation tooling reports these counts before and after an upgrade to prove
+// that saved records survived.
+type StoreSummary struct {
+	Version       int    `json:"version"`
+	Encryption    string `json:"encryption"`
+	Opportunities int    `json:"opportunities"`
+	Contacts      int    `json:"contacts"`
+	Drafts        int    `json:"drafts"`
+	PendingDrafts int    `json:"pending_drafts"`
+	Accounts      int    `json:"accounts"`
+	Suppressions  int    `json:"suppressions"`
+	AuditEntries  int    `json:"audit_entries"`
+	Negotiations  int    `json:"negotiations"`
+	Signals       int    `json:"signals"`
+	Deals         int    `json:"deals"`
+	Proposals     int    `json:"proposals"`
+	Campaigns     int    `json:"campaigns"`
+	Thesis        bool   `json:"thesis"`
+	Raise         bool   `json:"raise_profile"`
+}
+
+// SummarizeStore opens one store read-only and counts its records.
+func SummarizeStore(path string, key []byte) (StoreSummary, error) {
+	store, err := NewEncryptedStore(path, key)
+	if err != nil {
+		return StoreSummary{}, err
+	}
+	snapshot, err := store.Snapshot()
+	if err != nil {
+		return StoreSummary{}, err
+	}
+	summary := StoreSummary{
+		Version:       snapshot.Version,
+		Encryption:    "legacy-master-key",
+		Opportunities: len(snapshot.Opportunities),
+		Drafts:        len(snapshot.Drafts),
+		Accounts:      len(snapshot.Accounts),
+		Suppressions:  len(snapshot.Suppressions),
+		AuditEntries:  len(snapshot.Audit),
+		Negotiations:  len(snapshot.Negotiations),
+		Signals:       len(snapshot.Signals),
+		Deals:         len(snapshot.Deals),
+		Proposals:     len(snapshot.Proposals),
+		Campaigns:     len(snapshot.Campaigns),
+		Thesis:        snapshot.Thesis != nil,
+		Raise:         snapshot.Raise != nil,
+	}
+	if store.KeyID() != "legacy-master-key" {
+		summary.Encryption = "wrapped-data-key"
+	}
+	for _, opportunity := range snapshot.Opportunities {
+		summary.Contacts += len(opportunity.Contacts)
+	}
+	for _, draft := range snapshot.Drafts {
+		if draft.Status == DraftPending {
+			summary.PendingDrafts++
+		}
+	}
+	return summary, nil
 }
 
 func (s *EncryptedStore) Snapshot() (*state, error) {

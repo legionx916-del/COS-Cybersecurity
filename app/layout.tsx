@@ -2,8 +2,9 @@ import type { Metadata } from 'next';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'COS Operator Console',
-  description: 'Operator console for the COS kernel and the cos-qvm simulation engine.',
+  title: 'Omnibot Buddy',
+  description:
+    'Omnibot Buddy enterprise AI platform, powered by ISI infrastructure: outreach, business development, growth intelligence and tenant security.',
 };
 
 export default function RootLayout({

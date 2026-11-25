@@ -558,6 +558,16 @@ func (s *Service) VerifyProvider(ctx context.Context, name string) (ProviderVeri
 	return verification, nil
 }
 
+// RecordEvent appends one operator event to the audit trail. It exists for
+// administrative actions (such as key rotation) that are not record mutations.
+func (s *Service) RecordEvent(actor, action, subject, detail string) error {
+	now := s.now()
+	return s.store.Update(func(st *state) error {
+		appendAudit(st, now, firstNonEmpty(actor, "operator"), action, subject, detail)
+		return nil
+	})
+}
+
 // Audit returns the append-only trail, newest first.
 func (s *Service) Audit() ([]AuditEntry, error) {
 	snapshot, err := s.store.Snapshot()

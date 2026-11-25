@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"sort"
 
+	"COS-Cybersecurity/runtime/identity"
 	"COS-Cybersecurity/runtime/partnership"
 )
 
@@ -63,7 +64,7 @@ func (s *server) summarize(workspace partnership.Workspace) workspaceSummary {
 	return summary
 }
 
-func (s *server) handleWorkspaceList(w http.ResponseWriter, _ *http.Request) {
+func (s *server) handleWorkspaceList(w http.ResponseWriter, r *http.Request) {
 	if !s.workspacesReady(w) {
 		return
 	}
@@ -72,8 +73,14 @@ func (s *server) handleWorkspaceList(w http.ResponseWriter, _ *http.Request) {
 		writeOutreachError(w, err)
 		return
 	}
+	principal, authenticated := s.principal(r)
 	summaries := make([]workspaceSummary, 0, len(list))
 	for _, workspace := range list {
+		// A signed-in user sees only the tenants they belong to. The shared
+		// connector token remains the break-glass administrative path.
+		if authenticated && !principal.Legacy && !principal.Can(workspace.ID, identity.PermRead) {
+			continue
+		}
 		summaries = append(summaries, s.summarize(workspace))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"workspaces": summaries})
@@ -95,6 +102,14 @@ func (s *server) handleWorkspaceCreate(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeOutreachError(w, err)
 		return
+	}
+	// A user-created workspace must be reachable by its creator; the shared
+	// connector token needs no membership.
+	if principal, ok := s.principal(r); ok && principal.User != nil && s.identity != nil {
+		if err := s.identity.GrantMembership(principal, workspace.ID, principal.User.ID, identity.RoleOwner); err != nil {
+			writeIdentityError(w, err)
+			return
+		}
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"workspace": s.summarize(workspace)})
 }
