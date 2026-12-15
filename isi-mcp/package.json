@@ -1,0 +1,14 @@
+{
+  "name": "@isi/cos-cybersecurity-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "ISI remote MCP sidecar for COS-Cybersecurity: Streamable HTTP, OAuth 2.1 + Client ID Metadata Documents, COS governance, hash-chained audit. Zero runtime dependencies.",
+  "engines": {
+    "node": ">=22.6"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.ts\"",
+    "start": "node adapters/standalone-node.ts"
+  }
+}
