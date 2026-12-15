@@ -46,12 +46,23 @@ async function authorizeAndToken(server: IsiMcpServer, clientId: string, redirec
   assert.equal(tok.status, 200, tok.body);
   return JSON.parse(tok.body) as { access_token: string; refresh_token: string };
 }
+const sessions = new Map<string, string>();
 async function rpc(server: IsiMcpServer, token: string, method: string, params: unknown = {}) {
+  if (method !== "initialize" && !sessions.has(token)) {
+    const init = await rpc(server, token, "initialize", { protocolVersion: "2025-06-18" });
+    sessions.set(token, init.headers["mcp-session-id"]);
+  }
   const res = await server.handle({
     method: "POST", url: "/mcp",
-    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    headers: {
+      authorization: `Bearer ${token}`, "content-type": "application/json",
+      ...(sessions.has(token) ? { "mcp-session-id": sessions.get(token) as string } : {}),
+    },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
   });
+  if (method === "initialize" && res.headers["mcp-session-id"]) {
+    sessions.set(token, res.headers["mcp-session-id"]);
+  }
   return { status: res.status, headers: res.headers, body: JSON.parse(res.body || "{}") };
 }
 const callTool = async (server: IsiMcpServer, token: string, name: string, args: unknown = {}) =>

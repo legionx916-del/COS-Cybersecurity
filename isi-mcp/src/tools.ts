@@ -1,6 +1,5 @@
-import { execFile } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { spawn } from "node:child_process";
+import { basename } from "node:path";
 import type { AuditLog } from "./audit.ts";
 import { listFiles, readFile, writeFile } from "./sandbox.ts";
 import type { ToolDef } from "./types.ts";
@@ -15,27 +14,69 @@ export interface ToolsConfig {
   testArgv?: string[];   // e.g. ["npm","test"]; must also be on COS allowlist
   buildArgv?: string[];  // e.g. ["npm","run","build"]
   /** Injected by the server so cos.evaluate runs the real gate. */
-  cosEvaluate?: (tool: string, args: Record<string, unknown>, principal: import("./types.ts").Principal) => { allow: boolean; reason: string };
+  cosEvaluate?: (tool: string, args: Record<string, unknown>, principal: import("./types.ts").Principal) => { allow: boolean; reason: string; pending?: boolean };
 }
 const obj = (props: Record<string, unknown>, required: string[] = []): Record<string, unknown> =>
   ({ type: "object", properties: props, required, additionalProperties: false });
 const str = { type: "string" };
 
-function runArgv(argv: string[], cwd: string, timeoutMs = 120_000): Promise<{ code: number; stdout: string; stderr: string }> {
+/** Run an exact-allowlisted argv with no shell. A child that ignores
+ *  SIGTERM at the timeout is SIGKILLed after a bounded grace period so
+ *  the MCP request can never hang indefinitely (Macroscope 2026-12-14).
+ *  Secret-looking environment variables are not inherited by children. */
+export function runArgv(
+  argv: string[], cwd: string, timeoutMs = 120_000, killGraceMs = 5_000,
+): Promise<{ code: number; stdout: string; stderr: string }> {
+  if (!Array.isArray(argv) || argv.length === 0 || !argv.every((a) => typeof a === "string" && a.length > 0)) {
+    return Promise.reject(new Error("argv must be a non-empty array of strings"));
+  }
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (typeof v === "string" && !/(KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH)/i.test(k)) env[k] = v;
+  }
   return new Promise((resolvePromise) => {
-    execFile(argv[0], argv.slice(1), { cwd, timeout: timeoutMs, shell: false, maxBuffer: 1_048_576 },
-      (err, stdout, stderr) => {
-        const code = err && typeof (err as { code?: unknown }).code === "number" ? (err as { code: number }).code : err ? 1 : 0;
-        resolvePromise({ code, stdout: String(stdout).slice(-8000), stderr: String(stderr).slice(-8000) });
-      });
+    const child = spawn(argv[0], argv.slice(1), { cwd, shell: false, env });
+    let stdout = "", stderr = "", settled = false;
+    const cap = (cur: string, chunk: Buffer): string => (cur + chunk.toString("utf8")).slice(-65_536);
+    child.stdout?.on("data", (c: Buffer) => { stdout = cap(stdout, c); });
+    child.stderr?.on("data", (c: Buffer) => { stderr = cap(stderr, c); });
+    const termTimer = setTimeout(() => {
+      child.kill("SIGTERM");
+      setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* already gone */ } }, killGraceMs).unref?.();
+    }, timeoutMs);
+    const done = (code: number): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(termTimer);
+      resolvePromise({ code, stdout: stdout.slice(-8000), stderr: stderr.slice(-8000) });
+    };
+    child.on("error", (err) => { stderr = cap(stderr, Buffer.from(String(err))); done(1); });
+    child.on("close", (code) => done(typeof code === "number" ? code : 1));
   });
+}
+
+function reqString(args: Record<string, unknown>, key: string): string {
+  const v = args[key];
+  if (typeof v !== "string") throw new Error(`${key} must be a string`);
+  return v;
+}
+function optString(args: Record<string, unknown>, key: string, fallback: string): string {
+  const v = args[key];
+  if (v === undefined) return fallback;
+  if (typeof v !== "string") throw new Error(`${key} must be a string`);
+  return v;
 }
 
 interface Task { id: string; title: string; status: "open" | "done"; createdBy: string; createdAt: string; }
 function loadTasks(root: string): Task[] {
-  const p = join(root, ".isi", "tasks.json");
-  if (!existsSync(p)) return [];
-  const parsed = JSON.parse(readFileSync(p, "utf8")) as unknown;
+  // Internal reads go through the sandbox resolver too: a .isi symlink
+  // pointing outside the project must not leak external files.
+  let text: string;
+  try { text = readFile(root, ".isi/tasks.json"); } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw err;
+  }
+  const parsed = JSON.parse(text) as unknown;
   if (!Array.isArray(parsed)) throw new Error(".isi/tasks.json is corrupt (not an array)");
   return parsed as Task[];
 }
@@ -52,10 +93,11 @@ export function buildTools(cfg: ToolsConfig): ToolDef[] {
       inputSchema: obj({}),
       handler: async () => {
         let scripts: Record<string, string> = {};
-        const pkgPath = join(root, "package.json");
-        if (existsSync(pkgPath)) {
-          const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { scripts?: Record<string, string> };
+        try {
+          const pkg = JSON.parse(readFile(root, "package.json")) as { scripts?: Record<string, string> };
           scripts = pkg.scripts ?? {};
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
         }
         return { name: cfg.projectName, root: basename(root), files: listFiles(root, ".", 100), scripts };
       },
@@ -64,19 +106,19 @@ export function buildTools(cfg: ToolsConfig): ToolDef[] {
       name: "files.list", scope: "isi:read",
       description: "List files under a project-relative path (secret files excluded).",
       inputSchema: obj({ path: str }),
-      handler: async (a) => ({ files: listFiles(root, typeof a["path"] === "string" ? a["path"] : ".") }),
+      handler: async (a) => ({ files: listFiles(root, optString(a, "path", ".")) }),
     },
     {
       name: "files.read", scope: "isi:read",
       description: "Read a UTF-8 file inside the project sandbox.",
       inputSchema: obj({ path: str }, ["path"]),
-      handler: async (a) => ({ path: a["path"], content: readFile(root, String(a["path"])) }),
+      handler: async (a) => { const path = reqString(a, "path"); return { path, content: readFile(root, path) }; },
     },
     {
       name: "files.write", scope: "isi:write",
       description: "Write a UTF-8 file inside the project sandbox (additive; secret paths denied by COS).",
       inputSchema: obj({ path: str, content: str }, ["path", "content"]),
-      handler: async (a) => writeFile(root, String(a["path"]), String(a["content"])),
+      handler: async (a) => writeFile(root, reqString(a, "path"), reqString(a, "content")),
     },
     {
       name: "tasks.list", scope: "isi:read",
@@ -92,7 +134,7 @@ export function buildTools(cfg: ToolsConfig): ToolDef[] {
         const tasks = loadTasks(root);
         const task: Task = {
           id: `task-${Date.now().toString(36)}-${tasks.length}`,
-          title: String(a["title"]), status: "open",
+          title: reqString(a, "title").slice(0, 500), status: "open",
           createdBy: ctx.principal.userId, createdAt: new Date().toISOString(),
         };
         tasks.push(task); saveTasks(root, tasks);
@@ -104,9 +146,10 @@ export function buildTools(cfg: ToolsConfig): ToolDef[] {
       description: "Mark a task done by id.",
       inputSchema: obj({ id: str }, ["id"]),
       handler: async (a) => {
+        const id = reqString(a, "id");
         const tasks = loadTasks(root);
-        const t = tasks.find((x) => x.id === a["id"]);
-        if (!t) throw new Error(`no such task: ${String(a["id"])}`);
+        const t = tasks.find((x) => x.id === id);
+        if (!t) throw new Error(`no such task: ${id}`);
         t.status = "done"; saveTasks(root, tasks);
         return { task: t };
       },
@@ -115,7 +158,13 @@ export function buildTools(cfg: ToolsConfig): ToolDef[] {
       name: "sandbox.run", scope: "isi:exec",
       description: "Run an allowlisted command (argv array, no shell) inside the project directory.",
       inputSchema: obj({ argv: { type: "array", items: str, minItems: 1 } }, ["argv"]),
-      handler: async (a) => runArgv(a["argv"] as string[], root),
+      handler: async (a) => {
+          const argv = a["argv"];
+          if (!Array.isArray(argv) || !argv.every((x) => typeof x === "string")) {
+            throw new Error("argv must be an array of strings");
+          }
+          return runArgv(argv as string[], root);
+        },
     },
     {
       name: "tests.run", scope: "isi:exec",
@@ -151,7 +200,7 @@ export function buildTools(cfg: ToolsConfig): ToolDef[] {
       inputSchema: obj({ tool: str, argv: { type: "array", items: str }, path: str }, ["tool"]),
       handler: async (a, ctx) => {
         if (!cfg.cosEvaluate) throw new Error("COS evaluator not wired by host server");
-        return cfg.cosEvaluate(String(a["tool"]), a, ctx.principal);
+        return cfg.cosEvaluate(reqString(a, "tool"), a, ctx.principal);
       },
     },
     {
@@ -171,11 +220,13 @@ export function buildTools(cfg: ToolsConfig): ToolDef[] {
       description: "Build configuration and last recorded build result (.isi/build-status.json if present).",
       inputSchema: obj({}),
       handler: async () => {
-        const p = join(root, ".isi", "build-status.json");
-        return {
-          buildArgv: cfg.buildArgv ?? null,
-          lastBuild: existsSync(p) ? JSON.parse(readFileSync(p, "utf8")) : null,
-        };
+        let lastBuild: unknown = null;
+        try {
+          lastBuild = JSON.parse(readFile(root, ".isi/build-status.json")) as unknown;
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+        }
+        return { buildArgv: cfg.buildArgv ?? null, lastBuild };
       },
     },
   ];

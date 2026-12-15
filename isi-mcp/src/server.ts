@@ -20,6 +20,7 @@ export interface IsiServerConfig {
   testArgv?: string[];
   buildArgv?: string[];
   fetchJson?: OAuthConfig["fetchJson"];
+  allowLocalhostCimd?: boolean;
   approvalHook?: (principal: Principal, tool: string, args: Record<string, unknown>) => Promise<boolean>;
 }
 const PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -32,15 +33,25 @@ export class IsiMcpServer {
   tools: ToolDef[];
   policy: CosPolicy;
   cfg: IsiServerConfig;
-  sessions = new Set<string>();
+  sessions = new Map<string, { userId: string; clientId: string; createdAt: number }>();
   constructor(cfg: IsiServerConfig) {
     this.cfg = cfg;
-    this.policy = cfg.policy ?? DEFAULT_POLICY;
+    // Host-configured exact test/build argv are allowlisted exactly;
+    // caller-supplied argv still needs an exact allowlist match.
+    this.policy = cfg.policy ?? {
+      ...DEFAULT_POLICY,
+      execAllowlist: [
+        ...DEFAULT_POLICY.execAllowlist,
+        ...(cfg.testArgv ? [cfg.testArgv] : []),
+        ...(cfg.buildArgv ? [cfg.buildArgv] : []),
+      ],
+    };
     this.audit = new AuditLog(cfg.auditFile ?? null);
     const issuer = cfg.issuer.replace(/\/$/, "");
     this.oauth = new OAuthServer({
       issuer, resource: `${issuer}/mcp`,
       resolveUser: cfg.resolveUser, fetchJson: cfg.fetchJson,
+      allowLocalhostCimd: cfg.allowLocalhostCimd,
     });
     this.tools = buildTools({
       projectRoot: cfg.projectRoot, projectName: cfg.projectName, audit: this.audit,
@@ -49,15 +60,21 @@ export class IsiMcpServer {
         const def = this.tools.find((t) => t.name === tool);
         // For exec tools the caller passes argv; for tests.run use configured argv.
         const evalArgs = tool === "tests.run" && cfg.testArgv ? { ...args, argv: cfg.testArgv } : args;
-        return cosEvaluate(this.policy, principal, tool, def ? def.scope : null, evalArgs);
+        return cosEvaluate(this.policy, principal, tool, def ? def.scope : null, evalArgs,
+          { dryRun: true, approvalHookConfigured: Boolean(cfg.approvalHook) });
       },
     });
   }
 
   async handle(req: HttpRequest): Promise<HttpResponse> {
-    const url = new URL(req.url, this.cfg.issuer);
-    const path = url.pathname;
     try {
+      // URL parsing inside the error boundary: a malformed request target
+      // (e.g. "//") must return an HTTP error, never crash the sidecar.
+      const url = new URL(req.url, this.cfg.issuer);
+      const path = url.pathname;
+      if (req.body && req.body.length > 1_048_576) {
+        return json(413, { error: "request_too_large" });
+      }
       if (path === "/.well-known/oauth-protected-resource" || path === "/.well-known/oauth-protected-resource/mcp") {
         return json(200, this.oauth.protectedResourceMetadata());
       }
@@ -94,8 +111,12 @@ export class IsiMcpServer {
     }
     if (req.method === "GET") return json(405, { error: "method_not_allowed", detail: "POST JSON-RPC to /mcp; server-initiated SSE not offered" });
     if (req.method === "DELETE") {
-      const sid = req.headers["mcp-session-id"];
-      if (sid) this.sessions.delete(sid);
+      const sid = req.headers["mcp-session-id"] ?? "";
+      const session = this.sessions.get(sid);
+      if (!session || session.userId !== principal.userId || session.clientId !== principal.clientId) {
+        return json(404, { error: "session_not_found" });
+      }
+      this.sessions.delete(sid);
       return { status: 204, headers: {}, body: "" };
     }
     if (req.method !== "POST") return json(405, { error: "method_not_allowed" });
@@ -111,7 +132,12 @@ export class IsiMcpServer {
       const asked = String((rpc.params?.["protocolVersion"] as string) ?? "");
       const version = PROTOCOL_VERSIONS.includes(asked) ? asked : PROTOCOL_VERSIONS[0];
       const sid = randomUUID();
-      this.sessions.add(sid);
+      // Bound session storage; oldest sessions expire first.
+      if (this.sessions.size >= 1000) {
+        const oldest = this.sessions.keys().next().value;
+        if (oldest) this.sessions.delete(oldest);
+      }
+      this.sessions.set(sid, { userId: principal.userId, clientId: principal.clientId, createdAt: Date.now() });
       this.audit.record({ userId: principal.userId, clientId: principal.clientId, action: "mcp.initialize", target: this.cfg.projectName, decision: "allow", detail: version });
       return reply({
         protocolVersion: version,
@@ -119,6 +145,13 @@ export class IsiMcpServer {
         serverInfo: { name: `isi-${this.cfg.projectName}`, version: "0.1.0" },
         instructions: "ISI governed project tools. COS policy applies to every call; all calls are audit-logged.",
       }, { "mcp-session-id": sid });
+    }
+    // Every post-initialize request must carry a live session id bound to
+    // this principal; a terminated (DELETE) session cannot execute tools.
+    const sid = req.headers["mcp-session-id"] ?? "";
+    const session = this.sessions.get(sid);
+    if (!session || session.userId !== principal.userId || session.clientId !== principal.clientId) {
+      return json(404, { error: "session_not_found" });
     }
     if (rpc.method === "notifications/initialized" || (rpc.method ?? "").startsWith("notifications/")) {
       return { status: 202, headers: {}, body: "" };
@@ -132,7 +165,8 @@ export class IsiMcpServer {
       const args = (rpc.params?.["arguments"] as Record<string, unknown>) ?? {};
       const def = this.tools.find((t) => t.name === name);
       const evalArgs = name === "tests.run" && this.cfg.testArgv ? { ...args, argv: this.cfg.testArgv } : args;
-      const decision = cosEvaluate(this.policy, principal, name, def ? def.scope : null, evalArgs);
+      const decision = cosEvaluate(this.policy, principal, name, def ? def.scope : null, evalArgs,
+        { approvalHookConfigured: Boolean(this.cfg.approvalHook) });
       if (!def || !decision.allow) {
         this.audit.record({ userId: principal.userId, clientId: principal.clientId, action: `tool:${name}`, target: this.cfg.projectName, decision: "deny", detail: decision.reason });
         return reply({ content: [{ type: "text", text: `COS denied: ${decision.reason}` }], isError: true });

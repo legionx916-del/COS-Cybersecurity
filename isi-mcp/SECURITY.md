@@ -35,3 +35,22 @@
 - No server-initiated SSE stream (GET /mcp = 405, spec-allowed); tools are
   request/response only.
 - Consent UI is the host app's job.
+
+## Macroscope hardening (2026-12-14, all findings fixed + regression tests)
+- Audit: persist-before-memory, newline-safe appends, verify() re-reads disk.
+- Exec allowlist is EXACT argv (no `node --test --import=...`); host-configured
+  test/build argv are allowlisted exactly. Approval-required dry runs report
+  pending, never allow.
+- OAuth: user checked before any CIMD fetch; SSRF guards (private/loopback
+  refused, localhost CIMD only via ISI_ALLOW_LOCALHOST_CIMD=1, DNS answers
+  validated, body size/time capped while streaming); redirect URIs parsed
+  with exact-loopback HTTP for both DCR and CIMD; refresh-token replay
+  revokes the token family; expired codes/tokens/CIMD entries pruned.
+  Residual: DNS-rebinding TOCTOU needs connect-time IP pinning / egress proxy.
+- Sandbox: case-insensitive secret matching, dangling-symlink rejection,
+  secret-symlink alias rejection, canonical listing checks, FIFO/device
+  rejection without blocking, internal tool reads via the sandbox,
+  runtime argument type validation, SIGTERM-then-SIGKILL exec timeout.
+- Server: malformed request targets return HTTP errors; MCP sessions are
+  bound to the principal and DELETE terminates them (reuse = 404);
+  1 MiB request body cap; aborted uploads close only that response.
