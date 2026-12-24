@@ -9,3 +9,6 @@ __pycache__/
 
 # No Python — real COS is Go
 *.py
+/freebuff-sites-build/
+/.open-next/
+/.wrangler/
