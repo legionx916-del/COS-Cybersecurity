@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="isi_bg">#05080A</color>
+    <color name="isi_panel">#0B1418</color>
+    <color name="isi_panel2">#0F1C21</color>
+    <color name="isi_line">#1B2F36</color>
+    <color name="isi_text">#E7F3F1</color>
+    <color name="isi_muted">#8BA4A6</color>
+    <color name="isi_accent">#00E5A0</color>
+    <color name="isi_amber">#FFB020</color>
+</resources>

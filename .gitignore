@@ -9,3 +9,15 @@ __pycache__/
 
 # No Python — real COS is Go
 *.py
+
+# local runtime state and build caches
+.venv/
+.legion-state/
+tsconfig.tsbuildinfo
+android/build/
+*.idsig
+android/keystore.jks
+
+# legion_runtime is Python on purpose: the sandbox fabric is a separate service
+!legion_runtime/
+!legion_runtime/**/*.py

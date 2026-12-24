@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.ISI" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/isi_bg</item>
+        <item name="android:colorAccent">@color/isi_accent</item>
+        <item name="android:colorPrimary">@color/isi_bg</item>
+        <item name="android:colorPrimaryDark">@color/isi_bg</item>
+        <item name="android:statusBarColor">@color/isi_bg</item>
+        <item name="android:navigationBarColor">@color/isi_bg</item>
+        <item name="android:textColorPrimary">@color/isi_text</item>
+        <item name="android:textColorSecondary">@color/isi_muted</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

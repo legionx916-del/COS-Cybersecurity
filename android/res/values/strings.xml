@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ISI</string>
+    <string name="isi_title">ISI · Trinity</string>
+    <string name="search_hint">Search apps</string>
+    <string name="ai_filter">AI only</string>
+    <string name="all_apps">All apps</string>
+    <string name="open_isi">ISI</string>
+    <string name="bubble_on">Bubble on</string>
+    <string name="bubble_off">Bubble off</string>
+    <string name="overlay_permission">ISI needs the draw-over-apps permission to float above your launcher.</string>
+    <string name="server_hint">Start the local ISI server in Termux, then retry.</string>
+</resources>
