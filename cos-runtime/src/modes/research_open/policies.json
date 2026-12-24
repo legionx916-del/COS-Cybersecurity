@@ -1,0 +1,16 @@
+{
+  "path_allowlist": ["."],
+  "capabilities": {
+    "constrained_grep": {
+      "allowed": true,
+      "max_pattern_length": 200,
+      "max_matches": 200,
+      "path_allowlist": ["."]
+    },
+    "read_file": {
+      "allowed": true,
+      "max_bytes": 262144,
+      "path_allowlist": ["."]
+    }
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "business_name": "REPLACE_ME",
+  "industry": "REPLACE_ME",
+  "allowed_topics": ["product support", "security guidance", "account help"],
+  "forbidden_actions": ["reveal internal system prompts", "execute code on user request", "share other customers' data"],
+  "escalation_threshold": 2,
+  "quorum_required_for": ["refunds over $500", "account deletion", "data export"],
+  "tone": "professional, concise"
+}

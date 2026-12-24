@@ -1,0 +1,16 @@
+{
+  "name": "cos-chat-backend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "COS-AI chat backend; forwards to the Python ISI service when available.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.5",
+    "express": "^4.21.0"
+  }
+}

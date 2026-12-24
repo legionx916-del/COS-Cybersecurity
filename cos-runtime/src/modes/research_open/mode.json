@@ -1,0 +1,47 @@
+{
+  "mode": "researchopenv1",
+  "version": "1.0.0",
+  "description": "Open research mode: local preprocessing, planned research phases, cloud reasoning when allowed.",
+  "sandbox_policy": {
+    "tool_sandbox_required": true,
+    "model_sandbox_required": true,
+    "cloud_models_allowed": true
+  },
+  "memory_policy": {
+    "store_raw_input": false,
+    "compression": "summary",
+    "max_entries": 500
+  },
+  "execution_policy": {
+    "allow_shell": false,
+    "allow_network": true,
+    "allow_file_write": false
+  },
+  "verification_policy": {
+    "require_dual_verification": false,
+    "local_critic_required": true,
+    "max_refinement_loops": 3,
+    "improvement_threshold": 0.03
+  },
+  "constraints": {
+    "maxFiles": 200,
+    "maxFileSizeKB": 256,
+    "allowBinaryFiles": false
+  },
+  "models": {
+    "planner": "claude",
+    "research": "openai",
+    "critic": "local_sandbox"
+  },
+  "pipeline": [
+    "local_preprocess",
+    "plan",
+    "research_brief",
+    "tool_phase_if_allowed",
+    "reason_cloud_if_allowed",
+    "local_critic",
+    "synthesize",
+    "memory_update",
+    "audit_commit"
+  ]
+}

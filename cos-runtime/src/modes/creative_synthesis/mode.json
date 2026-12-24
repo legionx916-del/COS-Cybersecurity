@@ -1,0 +1,40 @@
+{
+  "mode": "creativesynthesisv1",
+  "version": "1.0.0",
+  "description": "Creative synthesis: looser constraints, mandatory post-verification and memory compression.",
+  "sandbox_policy": {
+    "tool_sandbox_required": false,
+    "model_sandbox_required": true,
+    "cloud_models_allowed": true
+  },
+  "memory_policy": {
+    "store_raw_input": false,
+    "compression": "summary",
+    "max_entries": 500
+  },
+  "execution_policy": {
+    "allow_shell": false,
+    "allow_network": false,
+    "allow_file_write": false
+  },
+  "verification_policy": {
+    "require_dual_verification": false,
+    "local_critic_required": false,
+    "max_refinement_loops": 2,
+    "improvement_threshold": 0.05
+  },
+  "models": {
+    "planner": "openai",
+    "synthesizer": "claude",
+    "critic": "local_sandbox"
+  },
+  "pipeline": [
+    "local_preprocess",
+    "plan",
+    "creative_brief",
+    "reason_cloud_if_allowed",
+    "synthesize",
+    "memory_update",
+    "audit_commit"
+  ]
+}

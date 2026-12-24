@@ -1,0 +1,54 @@
+{
+  "mode": "securityauditlocal_v1",
+  "version": "1.0.0",
+  "description": "Repository-scoped local security audit: deterministic scan first, local-only reasoning, dual verification, compressed memory.",
+  "sandbox_policy": {
+    "tool_sandbox_required": true,
+    "model_sandbox_required": true,
+    "cloud_models_allowed": false
+  },
+  "memory_policy": {
+    "store_raw_input": false,
+    "compression": "security_summary_only",
+    "max_entries": 500
+  },
+  "execution_policy": {
+    "allow_shell": false,
+    "allow_network": false,
+    "allow_file_write": false
+  },
+  "verification_policy": {
+    "require_dual_verification": true,
+    "local_critic_required": true,
+    "max_refinement_loops": 3,
+    "improvement_threshold": 0.03
+  },
+  "target": {
+    "type": "repository",
+    "path": "project"
+  },
+  "constraints": {
+    "maxFiles": 500,
+    "maxFileSizeKB": 256,
+    "allowBinaryFiles": false
+  },
+  "models": {
+    "redactor": "local_sandbox",
+    "planner": "local_sandbox",
+    "research": "local_sandbox",
+    "critic": "local_sandbox"
+  },
+  "pipeline": [
+    "ingest_repository",
+    "static_deterministic_pass",
+    "local_preprocess",
+    "plan",
+    "local_reasoning",
+    "dual_verification",
+    "risk_scoring",
+    "local_critic",
+    "synthesize",
+    "memory_update",
+    "audit_commit"
+  ]
+}

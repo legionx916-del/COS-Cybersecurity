@@ -4,8 +4,27 @@
 *.dylib
 vendor/
 .env
+.env.*
+!.env.example
 __pycache__/
 *.pyc
+*.pyo
+.venv/
+venv/
 
-# No Python — real COS is Go
-*.py
+# COS runtime artefacts: encrypted key store, admin token, trace ledger
+keyvault/master.key
+keyvault/keys.enc.json
+keyvault/.admin_token
+ledger/*.log
+ledger/*.jsonl
+
+# Cognition runtime: the audit jail holds user repositories, never commit them
+sandbox/project/*
+!sandbox/project/.gitkeep
+
+# Node / Next / Vite build output
+node_modules/
+.next/
+dist/
+cos-web-chat/dist/

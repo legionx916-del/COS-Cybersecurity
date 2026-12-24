@@ -1,0 +1,36 @@
+{
+  "path_allowlist": ["."],
+  "capabilities": {
+    "constrained_grep": {
+      "allowed": true,
+      "max_pattern_length": 200,
+      "max_matches": 200,
+      "path_allowlist": ["."]
+    },
+    "read_file": {
+      "allowed": true,
+      "max_bytes": 262144,
+      "path_allowlist": ["."]
+    }
+  },
+  "static_patterns": [
+    { "id": "EVAL_USAGE", "pattern": "\\beval\\s*\\(", "severity": 0.8 },
+    { "id": "SHELL_EXEC", "pattern": "child_process|execSync|\\bexec\\s*\\(|\\bspawn\\s*\\(|subprocess\\.|os\\.system", "severity": 0.7 },
+    { "id": "SQL_CONCAT", "pattern": "(SELECT|INSERT|UPDATE|DELETE)[^;]{0,120}\\+", "severity": 0.85 },
+    { "id": "HARDCODED_SECRET", "pattern": "(api[_-]?key|secret|token|password|passwd)[\"']?\\s*[:=]\\s*[\"'][^\"']{8,}", "severity": 0.9 },
+    { "id": "PATH_TRAVERSAL", "pattern": "\\.\\./", "severity": 0.55 }
+  ],
+  "risk_weights": {
+    "SQL_CONCAT": 0.9,
+    "HARDCODED_SECRET": 0.95,
+    "SHELL_EXEC": 0.75,
+    "EVAL_USAGE": 0.7,
+    "PATH_TRAVERSAL": 0.5
+  },
+  "risk_thresholds": {
+    "log": 0,
+    "warn": 0.3,
+    "throttle": 0.6,
+    "block": 0.8
+  }
+}

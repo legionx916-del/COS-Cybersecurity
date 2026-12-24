@@ -17,6 +17,9 @@ android {
         vectorDrawables {
             useSupportLibrary true
         }
+
+        // Go orchestrator gateway. Override with -PcosGateway=http://host:port/evaluate
+        buildConfigField "String", "COS_GATEWAY", "\"${project.findProperty('cosGateway') ?: 'http://127.0.0.1:8501/evaluate'}\""
     }
 
     buildTypes {
@@ -34,6 +37,7 @@ android {
     }
     buildFeatures {
         compose true
+        buildConfig true
     }
     composeOptions {
         kotlinCompilerExtensionVersion = "1.5.8"
