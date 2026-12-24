@@ -20,6 +20,7 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -89,8 +90,21 @@ const (
 	OutcomeError   = "error"
 	OutcomeBlocked = "blocked"
 
+	// ExecutionStatus is the evidence-backed verdict recorded for every
+	// operation. It separates a provider success from a rejection, a failure the
+	// provider reported, and an execution whose result is unknown because no
+	// response arrived.
+	ExecSucceeded = "SUCCEEDED"
+	ExecFailed    = "FAILED"
+	ExecRejected  = "REJECTED"
+	ExecPending   = "PENDING_APPROVAL"
+	ExecUnknown   = "UNKNOWN"
+
 	FormatConnector = "omnibot-connector/v1"
+	FormatAdapter   = "omnibot-adapter/v1"
 	FormatStore     = "omnibot-toolfabric-store/v1"
+
+	receiptSigningContext = "omnibot-toolfabric-receipt-signing-v1"
 )
 
 // Connector is one authenticated (or public) integration in one workspace.
@@ -110,6 +124,28 @@ type Connector struct {
 	LastCheckedAt *time.Time        `json:"last_checked_at,omitempty"`
 	LastError     string            `json:"last_error,omitempty"`
 	HasCredential bool              `json:"has_credential"`
+
+	// Negotiated capabilities. An action must be advertised by the adapter and
+	// allowed by the connector's declared scopes, and the recorded set is what
+	// execution is checked against after activation.
+	Adapter      string       `json:"adapter,omitempty"`
+	Capabilities []string     `json:"capabilities,omitempty"`
+	NegotiatedAt *time.Time   `json:"negotiated_at,omitempty"`
+	Activated    bool         `json:"activated"`
+	Negotiation  *Negotiation `json:"negotiation,omitempty"`
+}
+
+// Negotiation is the recorded capability agreement for one connector. It is
+// produced without contacting the provider, so it can run before activation.
+type Negotiation struct {
+	Adapter         string    `json:"adapter"`
+	DeclaredScopes  []string  `json:"declared_scopes"`
+	SupportedScopes []string  `json:"supported_scopes"`
+	Capabilities    []string  `json:"capabilities"`
+	Unsupported     []string  `json:"unsupported_actions,omitempty"`
+	Blockers        []string  `json:"blockers,omitempty"`
+	Activated       bool      `json:"activated"`
+	At              time.Time `json:"at"`
 }
 
 // ActionSpec is one capability an adapter exposes.
@@ -132,6 +168,8 @@ type Action struct {
 	Class             string            `json:"class"`
 	Params            map[string]string `json:"params,omitempty"`
 	Status            string            `json:"status"`
+	ExecutionStatus   string            `json:"execution_status,omitempty"`
+	Digest            string            `json:"digest,omitempty"`
 	IdempotencyKey    string            `json:"idempotency_key,omitempty"`
 	RequestedBy       string            `json:"requested_by,omitempty"`
 	ApprovedBy        string            `json:"approved_by,omitempty"`
@@ -151,6 +189,7 @@ type Receipt struct {
 	Action      string    `json:"action"`
 	Class       string    `json:"class"`
 	Outcome     string    `json:"outcome"`
+	Status      string    `json:"status,omitempty"`
 	HTTPStatus  int       `json:"http_status,omitempty"`
 	DurationMS  int64     `json:"duration_ms"`
 	RequestedBy string    `json:"requested_by,omitempty"`
@@ -158,6 +197,13 @@ type Receipt struct {
 	Evidence    []string  `json:"evidence,omitempty"`
 	Error       string    `json:"error,omitempty"`
 	At          time.Time `json:"at"`
+
+	// Receipts are signed with a per-workspace HMAC key derived from the master
+	// key, so a stored or exported receipt can be checked for tampering without
+	// exposing anything secret.
+	Signature          string `json:"signature,omitempty"`
+	SignatureAlgorithm string `json:"signature_algorithm,omitempty"`
+	SignerKeyID        string `json:"signer_key_id,omitempty"`
 }
 
 // Data is the encrypted document for one workspace.
@@ -178,6 +224,43 @@ type Result struct {
 	Status   int            `json:"status"`
 	Evidence []string       `json:"evidence,omitempty"`
 	Data     map[string]any `json:"data,omitempty"`
+}
+
+// Preview describes what an action would do. Prepare returns it so a person can
+// review the exact request, scope, endpoint and blockers before anything is
+// requested or approved.
+type Preview struct {
+	ConnectorID        string            `json:"connector_id"`
+	ConnectorName      string            `json:"connector_name"`
+	Action             string            `json:"action"`
+	Description        string            `json:"description,omitempty"`
+	Class              string            `json:"class"`
+	Scope              string            `json:"scope"`
+	ScopeDeclared      bool              `json:"scope_declared"`
+	CapabilityDeclared bool              `json:"capability_declared"`
+	RequiresApproval   bool              `json:"requires_approval"`
+	Method             string            `json:"method,omitempty"`
+	Endpoint           string            `json:"endpoint,omitempty"`
+	Params             map[string]string `json:"params,omitempty"`
+	Redacted           []string          `json:"redacted,omitempty"`
+	MissingParams      []string          `json:"missing_params,omitempty"`
+	CredentialRequired bool              `json:"credential_required"`
+	CredentialPresent  bool              `json:"credential_present"`
+	Activated          bool              `json:"activated"`
+	Circuit            string            `json:"circuit"`
+	RateLimitRemaining int               `json:"rate_limit_remaining"`
+	TimeoutMS          int64             `json:"timeout_ms"`
+	ApprovalTTLSeconds int64             `json:"approval_ttl_seconds"`
+	Blockers           []string          `json:"blockers,omitempty"`
+	Ready              bool              `json:"ready"`
+	Digest             string            `json:"digest"`
+	PreparedAt         time.Time         `json:"prepared_at"`
+}
+
+// requestDescriber lets an adapter describe the outbound request without making
+// it, so Prepare can show the endpoint and method.
+type requestDescriber interface {
+	Describe(connector Connector, spec ActionSpec, params map[string]string) (method, endpoint string)
 }
 
 // Adapter is a reusable connector implementation.
@@ -301,6 +384,22 @@ func (a *githubAdapter) request(ctx context.Context, connector Connector, secret
 	return result, nil
 }
 
+func (a *githubAdapter) Describe(connector Connector, spec ActionSpec, params map[string]string) (string, string) {
+	base := a.endpoint(connector)
+	owner, repo := url.PathEscape(params["owner"]), url.PathEscape(params["repo"])
+	switch spec.Name {
+	case "repo.get":
+		return http.MethodGet, base + "/repos/" + owner + "/" + repo
+	case "issues.list":
+		return http.MethodGet, base + "/repos/" + owner + "/" + repo + "/issues?per_page=20"
+	case "issue.create":
+		return http.MethodPost, base + "/repos/" + owner + "/" + repo + "/issues"
+	case "issue.comment":
+		return http.MethodPost, base + "/repos/" + owner + "/" + repo + "/issues/" + url.PathEscape(params["number"]) + "/comments"
+	}
+	return "", ""
+}
+
 func (a *githubAdapter) Do(ctx context.Context, connector Connector, secret string, spec ActionSpec, params map[string]string) (Result, error) {
 	owner, repo := params["owner"], params["repo"]
 	if owner == "" || repo == "" {
@@ -400,6 +499,14 @@ func (a *httpAdapter) Do(ctx context.Context, connector Connector, secret string
 	}, nil
 }
 
+func (a *httpAdapter) Describe(connector Connector, spec ActionSpec, params map[string]string) (string, string) {
+	path := strings.TrimSpace(params["path"])
+	if spec.Name != "http.get" || !strings.HasPrefix(path, "/") || strings.Contains(path, "..") {
+		return "", ""
+	}
+	return http.MethodGet, strings.TrimSuffix(connector.BaseURL, "/") + path
+}
+
 func (a *httpAdapter) Test(ctx context.Context, connector Connector, secret string) (Result, error) {
 	return a.Do(ctx, connector, secret, ActionSpec{Name: "http.get"}, map[string]string{"path": "/"})
 }
@@ -420,6 +527,9 @@ type Options struct {
 	AllowPrivateHosts bool
 	MaxReceipts       int
 	MaxActions        int
+	// SigningKey signs receipts. The registry derives one per installation and
+	// keeps it in memory; it is never written to the connector document.
+	SigningKey []byte
 }
 
 func defaultOptions() Options {
@@ -439,8 +549,10 @@ func defaultOptions() Options {
 
 // Service operates on one workspace's store.
 type Service struct {
-	store Store
-	opts  Options
+	store    Store
+	opts     Options
+	signer   []byte
+	signerID string
 }
 
 func NewService(store Store, opts Options) *Service {
@@ -479,7 +591,13 @@ func NewService(store Store, opts Options) *Service {
 		}
 	}
 	merged.AllowPrivateHosts = opts.AllowPrivateHosts
-	return &Service{store: store, opts: merged}
+	service := &Service{store: store, opts: merged}
+	if len(opts.SigningKey) == 32 {
+		service.signer = append([]byte(nil), opts.SigningKey...)
+		sum := sha256.Sum256(service.signer)
+		service.signerID = hex.EncodeToString(sum[:8])
+	}
+	return service
 }
 
 func (s *Service) now() time.Time { return s.opts.Now() }
@@ -641,6 +759,17 @@ func (s *Service) Connect(connector Connector, actor string) (Connector, error) 
 				validated.LastCheckedAt = existing.LastCheckedAt
 				validated.LastError = existing.LastError
 				validated.State = existing.State
+				// Keep the negotiated capability set only while the adapter, target
+				// and declared scopes are unchanged. A scope change requires a fresh
+				// negotiation rather than silently widening what may run.
+				if existing.Kind == validated.Kind && existing.BaseURL == validated.BaseURL &&
+					strings.Join(existing.Scopes, ",") == strings.Join(validated.Scopes, ",") {
+					validated.Adapter = existing.Adapter
+					validated.Capabilities = existing.Capabilities
+					validated.NegotiatedAt = existing.NegotiatedAt
+					validated.Activated = existing.Activated
+					validated.Negotiation = existing.Negotiation
+				}
 				if data.Credentials[validated.ID] != "" {
 					validated.State = existing.State
 				}
@@ -677,6 +806,9 @@ func (s *Service) SetCredential(id, secret, actor string) (Connector, error) {
 			data.Credentials[id] = secret
 			data.Connectors[index].State = StateUnverified
 			data.Connectors[index].LastError = ""
+			// Activation is negotiated again against the new credential.
+			data.Connectors[index].NegotiatedAt = nil
+			data.Connectors[index].Activated = false
 			connector = data.Connectors[index]
 			return nil
 		}
@@ -697,6 +829,8 @@ func (s *Service) RevokeCredential(id, actor string) (Connector, error) {
 			delete(data.Credentials, id)
 			data.Connectors[index].State = StateRevoked
 			data.Connectors[index].LastError = ""
+			data.Connectors[index].NegotiatedAt = nil
+			data.Connectors[index].Activated = false
 			connector = data.Connectors[index]
 			return nil
 		}
@@ -786,6 +920,260 @@ func (s *Service) ActionCatalog(id string) ([]ActionSpec, error) {
 	return adapter.Actions(), nil
 }
 
+// Negotiate performs capability negotiation before activation: it asks the
+// adapter what it can do, keeps only the operations the declared scopes allow,
+// and records the agreement. It does not contact the provider, so it is safe to
+// run before a credential exists.
+func (s *Service) Negotiate(id string) (Connector, Negotiation, error) {
+	connector, err := s.Connector(id)
+	if err != nil {
+		return Connector{}, Negotiation{}, err
+	}
+	negotiation, err := s.negotiate(connector)
+	if err != nil {
+		return Connector{}, Negotiation{}, err
+	}
+	var updated Connector
+	if err := s.store.Update(func(data *Data) error {
+		for index := range data.Connectors {
+			if data.Connectors[index].ID != id {
+				continue
+			}
+			current := data.Connectors[index]
+			current.Adapter = negotiation.Adapter
+			current.Capabilities = append([]string(nil), negotiation.Capabilities...)
+			at := negotiation.At
+			current.NegotiatedAt = &at
+			current.Activated = negotiation.Activated
+			current.Negotiation = &negotiation
+			data.Connectors[index] = current
+			updated = current
+			return nil
+		}
+		return fmt.Errorf("%w: connector %q", ErrNotFound, id)
+	}); err != nil {
+		return Connector{}, Negotiation{}, err
+	}
+	updated.HasCredential = connector.HasCredential
+	return updated, negotiation, nil
+}
+
+func (s *Service) negotiate(connector Connector) (Negotiation, error) {
+	adapter, ok := adapterFor(connector.Kind, s.opts.Client)
+	if !ok {
+		return Negotiation{}, fmt.Errorf("%w: no adapter for %q", ErrInvalidRequest, connector.Kind)
+	}
+	negotiation := Negotiation{
+		Adapter:         FormatAdapter + "/" + connector.Kind,
+		DeclaredScopes:  append([]string(nil), connector.Scopes...),
+		SupportedScopes: []string{},
+		Capabilities:    []string{},
+		At:              s.now(),
+	}
+	seen := map[string]bool{}
+	for _, spec := range adapter.Actions() {
+		if !seen[spec.Scope] {
+			seen[spec.Scope] = true
+			negotiation.SupportedScopes = append(negotiation.SupportedScopes, spec.Scope)
+		}
+		if hasScope(connector, spec.Scope) {
+			negotiation.Capabilities = append(negotiation.Capabilities, spec.Name)
+		} else {
+			negotiation.Unsupported = append(negotiation.Unsupported, spec.Name+" (needs "+spec.Scope+")")
+		}
+	}
+	sort.Strings(negotiation.SupportedScopes)
+	if len(negotiation.Capabilities) == 0 {
+		negotiation.Blockers = append(negotiation.Blockers, "no adapter action fits the declared scopes")
+	}
+	if connector.State == StateRevoked {
+		negotiation.Blockers = append(negotiation.Blockers, "the credential was revoked; set a new credential to activate")
+	}
+	if connector.AuthType != AuthNone && !connector.HasCredential {
+		negotiation.Blockers = append(negotiation.Blockers, "a user-supplied credential is required before activation")
+	}
+	negotiation.Activated = len(negotiation.Blockers) == 0
+	return negotiation, nil
+}
+
+// ensureNegotiated upgrades connectors created before negotiation existed. It
+// records the negotiated capability set once; a later scope change invalidates
+// it and forces a fresh negotiation.
+func (s *Service) ensureNegotiated(connector Connector) (Connector, error) {
+	if connector.NegotiatedAt != nil {
+		return connector, nil
+	}
+	negotiation, err := s.negotiate(connector)
+	if err != nil {
+		return connector, err
+	}
+	at := negotiation.At
+	connector.Adapter = negotiation.Adapter
+	connector.Capabilities = append([]string(nil), negotiation.Capabilities...)
+	connector.NegotiatedAt = &at
+	connector.Activated = negotiation.Activated
+	connector.Negotiation = &negotiation
+	if err := s.store.Update(func(data *Data) error {
+		for index := range data.Connectors {
+			if data.Connectors[index].ID != connector.ID {
+				continue
+			}
+			current := data.Connectors[index]
+			current.Adapter = connector.Adapter
+			current.Capabilities = connector.Capabilities
+			current.NegotiatedAt = connector.NegotiatedAt
+			current.Activated = connector.Activated
+			current.Negotiation = connector.Negotiation
+			data.Connectors[index] = current
+		}
+		return nil
+	}); err != nil {
+		return connector, err
+	}
+	return connector, nil
+}
+
+func capabilityDeclared(connector Connector, action string) bool {
+	for _, name := range connector.Capabilities {
+		if name == action {
+			return true
+		}
+	}
+	return false
+}
+
+// Prepare describes an action without running it. It never contacts the
+// provider and records no action or receipt; the only write is the connector's
+// one-time negotiation metadata. It is the review step before a request or an
+// approval.
+func (s *Service) Prepare(connectorID, actionName string, params map[string]string) (Preview, error) {
+	connector, err := s.Connector(connectorID)
+	if err != nil {
+		return Preview{}, err
+	}
+	connector, err = s.ensureNegotiated(connector)
+	if err != nil {
+		return Preview{}, err
+	}
+	adapter, _ := adapterFor(connector.Kind, s.opts.Client)
+	spec, ok := lookupAction(adapter, actionName)
+	if !ok {
+		return Preview{}, fmt.Errorf("%w: connector %q has no action %q", ErrInvalidRequest, connectorID, actionName)
+	}
+	preview := Preview{
+		ConnectorID:        connector.ID,
+		ConnectorName:      connector.Name,
+		Action:             spec.Name,
+		Description:        spec.Description,
+		Class:              spec.Class,
+		Scope:              spec.Scope,
+		ScopeDeclared:      hasScope(connector, spec.Scope),
+		CapabilityDeclared: capabilityDeclared(connector, spec.Name),
+		RequiresApproval:   spec.Class != ClassRead || spec.Sensitive,
+		CredentialRequired: connector.AuthType != AuthNone,
+		CredentialPresent:  connector.HasCredential,
+		Activated:          connector.Activated,
+		Circuit:            "closed",
+		TimeoutMS:          s.opts.Timeout.Milliseconds(),
+		ApprovalTTLSeconds: int64(s.opts.ApprovalTTL.Seconds()),
+		Redacted:           []string{},
+		MissingParams:      []string{},
+		Blockers:           []string{},
+		Digest:             actionDigest(connectorID, spec.Name, spec.Class, spec.Scope, params),
+		PreparedAt:         s.now(),
+	}
+	preview.Params, preview.Redacted = redactParams(params)
+	for _, required := range spec.Params {
+		if strings.TrimSpace(params[required]) == "" {
+			preview.MissingParams = append(preview.MissingParams, required)
+		}
+	}
+	if descriptor, ok := adapter.(requestDescriber); ok {
+		preview.Method, preview.Endpoint = descriptor.Describe(connector, spec, params)
+	}
+	if snapshot, err := s.store.Snapshot(); err == nil {
+		now := s.now()
+		count := 0
+		for _, at := range snapshot.Recent[connector.ID] {
+			if now.Sub(at) < s.opts.Window {
+				count++
+			}
+		}
+		limit := s.opts.ReadLimit
+		if spec.Class != ClassRead {
+			limit = s.opts.WriteLimit
+		}
+		preview.RateLimitRemaining = limit - count
+		if preview.RateLimitRemaining < 0 {
+			preview.RateLimitRemaining = 0
+		}
+		if until, open := snapshot.OpenUntil[connector.ID]; open && now.Before(until) {
+			preview.Circuit = "open until " + until.UTC().Format(time.RFC3339)
+		}
+	}
+	if !preview.ScopeDeclared {
+		preview.Blockers = append(preview.Blockers, fmt.Sprintf("scope %q is not declared on this connector", spec.Scope))
+	}
+	if !preview.CapabilityDeclared {
+		preview.Blockers = append(preview.Blockers, "the action is outside the negotiated capability set")
+	}
+	if len(preview.MissingParams) > 0 {
+		preview.Blockers = append(preview.Blockers, "missing required parameters: "+strings.Join(preview.MissingParams, ", "))
+	}
+	if preview.CredentialRequired && !preview.CredentialPresent {
+		preview.Blockers = append(preview.Blockers, "no user-supplied credential is stored for this connector")
+	}
+	if preview.Circuit != "closed" {
+		preview.Blockers = append(preview.Blockers, "the connector circuit breaker is open")
+	}
+	if preview.RateLimitRemaining <= 0 {
+		preview.Blockers = append(preview.Blockers, "the connector rate limit for this window is exhausted")
+	}
+	preview.Ready = len(preview.Blockers) == 0
+	return preview, nil
+}
+
+func actionDigest(connectorID, action, class, scope string, params map[string]string) string {
+	keys := make([]string, 0, len(params))
+	for key := range params {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	var builder strings.Builder
+	builder.WriteString("omnibot-toolfabric-action-v1\n")
+	builder.WriteString(connectorID + "\n" + action + "\n" + class + "\n" + scope + "\n")
+	for _, key := range keys {
+		builder.WriteString(key + "=" + params[key] + "\n")
+	}
+	sum := sha256.Sum256([]byte(builder.String()))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+func redactParams(params map[string]string) (map[string]string, []string) {
+	out := make(map[string]string, len(params))
+	redacted := []string{}
+	for key, value := range params {
+		if sensitiveParam(key) {
+			out[key] = "[redacted]"
+			redacted = append(redacted, key)
+			continue
+		}
+		out[key] = value
+	}
+	sort.Strings(redacted)
+	return out, redacted
+}
+
+func sensitiveParam(key string) bool {
+	lower := strings.ToLower(key)
+	for _, marker := range []string{"secret", "token", "password", "credential", "apikey", "api_key", "authorization"} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 // Execute runs a read immediately, or records a sensitive action for approval.
 // Idempotency keys return the existing action instead of running twice.
 func (s *Service) Execute(ctx context.Context, connectorID, actionName string, params map[string]string, idempotencyKey, actor string) (Action, Receipt, error) {
@@ -801,6 +1189,13 @@ func (s *Service) Execute(ctx context.Context, connectorID, actionName string, p
 	if !hasScope(connector, spec.Scope) {
 		return Action{}, Receipt{}, fmt.Errorf("%w: %s", ErrScopeMissing, spec.Scope)
 	}
+	connector, err = s.ensureNegotiated(connector)
+	if err != nil {
+		return Action{}, Receipt{}, err
+	}
+	if !capabilityDeclared(connector, spec.Name) {
+		return Action{}, Receipt{}, fmt.Errorf("%w: %q is outside the negotiated capability set of %q", ErrScopeMissing, actionName, connectorID)
+	}
 	for _, required := range spec.Params {
 		if strings.TrimSpace(params[required]) == "" {
 			return Action{}, Receipt{}, fmt.Errorf("%w: parameter %q is required", ErrInvalidRequest, required)
@@ -812,23 +1207,32 @@ func (s *Service) Execute(ctx context.Context, connectorID, actionName string, p
 		}
 	}
 	if idempotencyKey != "" {
-		if existing, found, err := s.findByIdempotency(connectorID, idempotencyKey); err != nil {
+		existing, found, err := s.findByIdempotency(connectorID, spec, params, idempotencyKey)
+		if err != nil {
 			return Action{}, Receipt{}, err
-		} else if found {
+		}
+		if found {
+			if existing.Status == StatusPending || existing.Status == StatusApproved {
+				// The operation is still waiting for a person; a replay must keep
+				// asking for approval rather than look like a completed call.
+				return existing, Receipt{}, fmt.Errorf("%w: action %s is already awaiting approval", ErrApprovalRequired, existing.ID)
+			}
 			return existing, s.receiptByID(existing.ReceiptID), nil
 		}
 	}
 	if spec.Class != ClassRead {
 		action := Action{
-			ID:             newID("act"),
-			ConnectorID:    connectorID,
-			Name:           actionName,
-			Class:          spec.Class,
-			Params:         params,
-			Status:         StatusPending,
-			IdempotencyKey: idempotencyKey,
-			RequestedBy:    actor,
-			CreatedAt:      s.now(),
+			ID:              newID("act"),
+			ConnectorID:     connectorID,
+			Name:            actionName,
+			Class:           spec.Class,
+			Params:          params,
+			Status:          StatusPending,
+			ExecutionStatus: ExecPending,
+			Digest:          actionDigest(connectorID, spec.Name, spec.Class, spec.Scope, params),
+			IdempotencyKey:  idempotencyKey,
+			RequestedBy:     actor,
+			CreatedAt:       s.now(),
 		}
 		if err := s.store.Update(func(data *Data) error {
 			data.Actions = appendCapped(data.Actions, action, s.opts.MaxActions)
@@ -844,20 +1248,23 @@ func (s *Service) Execute(ctx context.Context, connectorID, actionName string, p
 	}
 	receipt, err := s.run(ctx, readConnector, secret, spec, params, actor, "")
 	action := Action{
-		ID:             newID("act"),
-		ConnectorID:    connectorID,
-		Name:           actionName,
-		Class:          spec.Class,
-		Params:         params,
-		Status:         StatusExecuted,
-		IdempotencyKey: idempotencyKey,
-		RequestedBy:    actor,
-		CreatedAt:      s.now(),
-		ExecutedAt:     &receipt.At,
-		ReceiptID:      receipt.ID,
+		ID:              newID("act"),
+		ConnectorID:     connectorID,
+		Name:            actionName,
+		Class:           spec.Class,
+		Params:          params,
+		Status:          StatusExecuted,
+		ExecutionStatus: receipt.Status,
+		Digest:          actionDigest(connectorID, spec.Name, spec.Class, spec.Scope, params),
+		IdempotencyKey:  idempotencyKey,
+		RequestedBy:     actor,
+		CreatedAt:       s.now(),
+		ExecutedAt:      &receipt.At,
+		ReceiptID:       receipt.ID,
 	}
 	if err != nil {
 		action.Status = StatusFailed
+		action.ExecutionStatus = receipt.Status
 		action.Error = err.Error()
 	}
 	_ = s.store.Update(func(data *Data) error {
@@ -872,9 +1279,10 @@ func (s *Service) run(ctx context.Context, connector Connector, secret string, s
 	if err := s.guard(connector, spec); err != nil {
 		receipt := Receipt{
 			ID: newID("rcp"), ConnectorID: connector.ID, Action: spec.Name, Class: spec.Class,
-			Outcome: OutcomeBlocked, RequestedBy: actor, ApprovedBy: approvedBy,
+			Outcome: OutcomeBlocked, Status: ExecRejected, RequestedBy: actor, ApprovedBy: approvedBy,
 			Error: err.Error(), At: s.now(),
 		}
+		s.signReceipt(&receipt)
 		_ = s.store.Update(func(data *Data) error {
 			data.Receipts = appendCapped(data.Receipts, receipt, s.opts.MaxReceipts)
 			return nil
@@ -982,6 +1390,7 @@ func (s *Service) receiptFor(connector Connector, action, class, actor, approved
 		Action:      action,
 		Class:       class,
 		Outcome:     OutcomeOK,
+		Status:      ExecSucceeded,
 		HTTPStatus:  result.Status,
 		DurationMS:  s.now().Sub(started).Milliseconds(),
 		RequestedBy: actor,
@@ -992,10 +1401,20 @@ func (s *Service) receiptFor(connector Connector, action, class, actor, approved
 	if callErr != nil {
 		receipt.Outcome = OutcomeError
 		receipt.Error = callErr.Error()
-		if errors.Is(callErr, context.DeadlineExceeded) {
-			receipt.Error = "execution timed out"
+		switch {
+		case errors.Is(callErr, context.DeadlineExceeded), errors.Is(callErr, context.Canceled):
+			// The request may have reached the provider before the deadline, so
+			// the honest verdict is unknown rather than failed or succeeded.
+			receipt.Status = ExecUnknown
+			receipt.Error = "execution timed out; the provider may or may not have received it"
+		case result.Status >= 400:
+			receipt.Status = ExecFailed
+		default:
+			// No HTTP response arrived at all.
+			receipt.Status = ExecUnknown
 		}
 	}
+	s.signReceipt(&receipt)
 	return receipt
 }
 
@@ -1039,6 +1458,7 @@ func (s *Service) Reject(id, actor string) (Action, error) {
 				return fmt.Errorf("%w: action is %s", ErrInvalidRequest, data.Actions[index].Status)
 			}
 			data.Actions[index].Status = StatusRejected
+			data.Actions[index].ExecutionStatus = ExecRejected
 			data.Actions[index].ApprovedBy = actor
 			data.Actions[index].Error = "rejected by " + actor
 			action = data.Actions[index]
@@ -1074,6 +1494,7 @@ func (s *Service) ExecuteApproved(ctx context.Context, id, actor string) (Action
 			for index := range data.Actions {
 				if data.Actions[index].ID == id {
 					data.Actions[index].Status = StatusExpired
+					data.Actions[index].ExecutionStatus = ExecRejected
 				}
 			}
 			return nil
@@ -1106,6 +1527,7 @@ func (s *Service) ExecuteApproved(ctx context.Context, id, actor string) (Action
 			}
 			now := s.now()
 			data.Actions[index].Status = status
+			data.Actions[index].ExecutionStatus = receipt.Status
 			data.Actions[index].ExecutedAt = &now
 			data.Actions[index].ReceiptID = receipt.ID
 			data.Actions[index].Error = errorText
@@ -1116,15 +1538,106 @@ func (s *Service) ExecuteApproved(ctx context.Context, id, actor string) (Action
 	return action, receipt, callErr
 }
 
-func (s *Service) findByIdempotency(connectorID, key string) (Action, bool, error) {
+// VerifyReceipt recomputes the HMAC over the stored fields. A changed field, a
+// different signing key or a missing signature fails verification.
+func (s *Service) VerifyReceipt(receipt Receipt) (bool, string) {
+	digest := sha256.Sum256(receiptPayload(receipt))
+	digestText := "sha256:" + hex.EncodeToString(digest[:])
+	if len(s.signer) == 0 {
+		return false, "no receipt signing key is configured"
+	}
+	if receipt.Signature == "" {
+		return false, "receipt has no signature"
+	}
+	if receipt.SignerKeyID != s.signerID {
+		return false, "receipt was signed by a different workspace key"
+	}
+	provided, err := hex.DecodeString(strings.TrimPrefix(receipt.Signature, "hmac-sha256:"))
+	if err != nil {
+		return false, "receipt signature is malformed"
+	}
+	mac := hmac.New(sha256.New, s.signer)
+	mac.Write(receiptPayload(receipt))
+	if !hmac.Equal(provided, mac.Sum(nil)) {
+		return false, "receipt fields no longer match the signature"
+	}
+	return true, "signature valid over " + digestText
+}
+
+// VerifyReceiptByID verifies one stored receipt.
+func (s *Service) VerifyReceiptByID(id string) (Receipt, bool, string, error) {
+	receipt := s.receiptByID(id)
+	if receipt.ID == "" {
+		return Receipt{}, false, "", fmt.Errorf("%w: receipt %q", ErrNotFound, id)
+	}
+	valid, reason := s.VerifyReceipt(receipt)
+	return receipt, valid, reason, nil
+}
+
+type receiptPayloadFields struct {
+	ID          string    `json:"id"`
+	ConnectorID string    `json:"connector_id"`
+	Action      string    `json:"action"`
+	Class       string    `json:"class"`
+	Outcome     string    `json:"outcome"`
+	Status      string    `json:"status"`
+	HTTPStatus  int       `json:"http_status,omitempty"`
+	DurationMS  int64     `json:"duration_ms"`
+	RequestedBy string    `json:"requested_by,omitempty"`
+	ApprovedBy  string    `json:"approved_by,omitempty"`
+	Evidence    []string  `json:"evidence,omitempty"`
+	Error       string    `json:"error,omitempty"`
+	At          time.Time `json:"at"`
+}
+
+func receiptPayload(receipt Receipt) []byte {
+	raw, _ := json.Marshal(receiptPayloadFields{
+		ID:          receipt.ID,
+		ConnectorID: receipt.ConnectorID,
+		Action:      receipt.Action,
+		Class:       receipt.Class,
+		Outcome:     receipt.Outcome,
+		Status:      receipt.Status,
+		HTTPStatus:  receipt.HTTPStatus,
+		DurationMS:  receipt.DurationMS,
+		RequestedBy: receipt.RequestedBy,
+		ApprovedBy:  receipt.ApprovedBy,
+		Evidence:    receipt.Evidence,
+		Error:       receipt.Error,
+		At:          receipt.At,
+	})
+	return raw
+}
+
+func (s *Service) signReceipt(receipt *Receipt) {
+	receipt.SignatureAlgorithm = "HMAC-SHA256"
+	receipt.SignerKeyID = s.signerID
+	if len(s.signer) == 0 {
+		receipt.Signature = ""
+		return
+	}
+	mac := hmac.New(sha256.New, s.signer)
+	mac.Write(receiptPayload(*receipt))
+	receipt.Signature = "hmac-sha256:" + hex.EncodeToString(mac.Sum(nil))
+}
+
+// findByIdempotency resolves a replay. A key is bound to the operation that
+// first used it: reusing it for another action is rejected instead of silently
+// returning the earlier result.
+func (s *Service) findByIdempotency(connectorID string, spec ActionSpec, params map[string]string, key string) (Action, bool, error) {
 	snapshot, err := s.store.Snapshot()
 	if err != nil {
 		return Action{}, false, err
 	}
+	digest := actionDigest(connectorID, spec.Name, spec.Class, spec.Scope, params)
 	for _, action := range snapshot.Actions {
-		if action.ConnectorID == connectorID && action.IdempotencyKey == key {
-			return action, true, nil
+		if action.ConnectorID != connectorID || action.IdempotencyKey != key {
+			continue
 		}
+		if action.Name != spec.Name || (action.Digest != "" && action.Digest != digest) {
+			return Action{}, false, fmt.Errorf("%w: idempotency key %q was already used for %s", ErrInvalidRequest, key, action.Name)
+		}
+		return action, true, nil
 	}
 	return Action{}, false, nil
 }
@@ -1436,11 +1949,12 @@ func (s *EncryptedStore) KeyID() string {
 
 // Registry keeps one encrypted tool fabric store per workspace.
 type Registry struct {
-	mu     sync.Mutex
-	dir    string
-	key    []byte
-	opts   Options
-	stores map[string]*EncryptedStore
+	mu         sync.Mutex
+	dir        string
+	key        []byte
+	signingKey []byte
+	opts       Options
+	stores     map[string]*EncryptedStore
 }
 
 var workspacePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
@@ -1452,7 +1966,14 @@ func NewRegistry(dir string, key []byte, opts Options) (*Registry, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("create tool fabric registry: %w", err)
 	}
-	return &Registry{dir: dir, key: append([]byte(nil), key...), opts: opts, stores: map[string]*EncryptedStore{}}, nil
+	signing := sha256.Sum256(append(append([]byte(nil), key...), []byte(receiptSigningContext)...))
+	return &Registry{
+		dir:        dir,
+		key:        append([]byte(nil), key...),
+		signingKey: signing[:],
+		opts:       opts,
+		stores:     map[string]*EncryptedStore{},
+	}, nil
 }
 
 func (r *Registry) Store(workspaceID string) (*EncryptedStore, error) {
@@ -1477,7 +1998,9 @@ func (r *Registry) Service(workspaceID string) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	return NewService(store, r.opts), nil
+	opts := r.opts
+	opts.SigningKey = r.signingKey
+	return NewService(store, opts), nil
 }
 
 func (r *Registry) Rotate(workspaceID string) (string, string, error) {

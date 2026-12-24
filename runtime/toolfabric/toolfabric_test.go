@@ -109,6 +109,12 @@ func TestReadExecutesImmediatelyAndIsIdempotent(t *testing.T) {
 	if receipt.Outcome != OutcomeOK || receipt.HTTPStatus != 200 {
 		t.Fatalf("receipt = %+v", receipt)
 	}
+	if receipt.Status != ExecSucceeded {
+		t.Fatalf("execution status = %q, want %s", receipt.Status, ExecSucceeded)
+	}
+	if verified, reason := service.VerifyReceipt(receipt); !verified {
+		t.Fatalf("receipt did not verify: %s", reason)
+	}
 	if receipt.ApprovedBy != "" {
 		t.Fatalf("read receipt should not claim an approver: %q", receipt.ApprovedBy)
 	}
@@ -151,6 +157,12 @@ func TestSensitiveActionNeedsApprovalAndRunsOnce(t *testing.T) {
 	if action.Status != StatusPending {
 		t.Fatalf("status = %s, want pending", action.Status)
 	}
+	if action.ExecutionStatus != ExecPending {
+		t.Fatalf("execution status = %q, want %s", action.ExecutionStatus, ExecPending)
+	}
+	if action.Digest == "" {
+		t.Fatal("pending action has no digest")
+	}
 	if fake.writes.Load() != 0 {
 		t.Fatal("a sensitive action reached the provider before approval")
 	}
@@ -169,6 +181,9 @@ func TestSensitiveActionNeedsApprovalAndRunsOnce(t *testing.T) {
 	}
 	if executed.Status != StatusExecuted || receipt.Outcome != OutcomeOK {
 		t.Fatalf("executed = %+v receipt = %+v", executed, receipt)
+	}
+	if executed.ExecutionStatus != ExecSucceeded || receipt.Status != ExecSucceeded {
+		t.Fatalf("execution status = %q / %q, want %s", executed.ExecutionStatus, receipt.Status, ExecSucceeded)
 	}
 	if !strings.Contains(strings.Join(receipt.Evidence, " "), "issue #7") {
 		t.Fatalf("evidence = %v", receipt.Evidence)
@@ -256,6 +271,9 @@ func TestTimeoutIsRecordedAsAFailure(t *testing.T) {
 	}
 	if receipt.Outcome != OutcomeError || !strings.Contains(receipt.Error, "timed out") {
 		t.Fatalf("receipt = %+v", receipt)
+	}
+	if receipt.Status != ExecUnknown {
+		t.Fatalf("timeout status = %q, want %s", receipt.Status, ExecUnknown)
 	}
 	receipts, _ := service.Receipts()
 	if len(receipts) != 1 || receipts[0].Outcome != OutcomeError {
@@ -399,6 +417,253 @@ func TestReceiptIsWrittenForBlockedCalls(t *testing.T) {
 		t.Fatalf("blocked receipt = %+v", receipt)
 	}
 	_ = service
+}
+
+func TestNegotiationLimitsOperationsToDeclaredScopes(t *testing.T) {
+	fake := newFakeGitHub(t)
+	service, _ := testService(t, Options{})
+	connectGitHub(t, service, fake.server.URL, AuthBearer, ScopeRead)
+
+	connector, negotiation, err := service.Negotiate("github")
+	if err != nil {
+		t.Fatalf("negotiate: %v", err)
+	}
+	if negotiation.Activated {
+		t.Fatal("a connector without a credential activated itself")
+	}
+	if len(negotiation.Blockers) == 0 {
+		t.Fatal("missing credential was not reported as a blocker")
+	}
+	if !containsString(negotiation.Capabilities, "repo.get") {
+		t.Fatalf("capabilities = %v, want repo.get", negotiation.Capabilities)
+	}
+	if containsString(negotiation.Capabilities, "issue.create") {
+		t.Fatalf("read-only connector negotiated a write: %v", negotiation.Capabilities)
+	}
+	if len(negotiation.Unsupported) == 0 {
+		t.Fatal("unsupported actions were not reported")
+	}
+	if len(connector.Capabilities) != len(negotiation.Capabilities) || connector.NegotiatedAt == nil {
+		t.Fatalf("connector did not record the negotiation: %+v", connector)
+	}
+
+	// Once a user-supplied credential exists the same negotiation activates it,
+	// still without a provider call.
+	if _, err := service.SetCredential("github", testToken, "owner@example.com"); err != nil {
+		t.Fatalf("credential: %v", err)
+	}
+	preview, err := service.Prepare("github", "repo.get", map[string]string{"owner": "acme", "repo": "demo"})
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	if !preview.Activated || !preview.Ready {
+		t.Fatalf("preview = %+v, want an activated, ready read", preview)
+	}
+	if fake.reads.Load() != 0 || fake.writes.Load() != 0 {
+		t.Fatal("negotiation or preparation contacted the provider")
+	}
+}
+
+func TestPrepareDescribesTheRequestWithoutRunningIt(t *testing.T) {
+	fake := newFakeGitHub(t)
+	service, _ := testService(t, Options{})
+	connectGitHub(t, service, fake.server.URL, AuthNone, ScopeRead)
+
+	preview, err := service.Prepare("github", "repo.get", map[string]string{"owner": "acme", "repo": "demo"})
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	if !preview.Ready || preview.RequiresApproval {
+		t.Fatalf("preview = %+v", preview)
+	}
+	if preview.Method != http.MethodGet || !strings.Contains(preview.Endpoint, "/repos/acme/demo") {
+		t.Fatalf("request = %s %s", preview.Method, preview.Endpoint)
+	}
+	if preview.Digest == "" || preview.Class != ClassRead || preview.Scope != ScopeRead {
+		t.Fatalf("preview = %+v", preview)
+	}
+	if fake.reads.Load() != 0 {
+		t.Fatal("prepare reached the provider")
+	}
+	if actions, _ := service.Actions(); len(actions) != 0 {
+		t.Fatalf("prepare recorded an action: %+v", actions)
+	}
+	if receipts, _ := service.Receipts(); len(receipts) != 0 {
+		t.Fatalf("prepare recorded a receipt: %+v", receipts)
+	}
+
+	// A write preview says approval is required and never invents a capability.
+	if _, _, err := service.Execute(context.Background(), "github", "issue.create",
+		map[string]string{"owner": "acme", "repo": "demo", "title": "Dry run"}, "", "owner@example.com"); !errors.Is(err, ErrScopeMissing) {
+		t.Fatalf("write on a read-only connector = %v", err)
+	}
+	writePreview, err := service.Prepare("github", "issue.create", map[string]string{"owner": "acme", "repo": "demo", "title": "Dry run"})
+	if err != nil {
+		t.Fatalf("prepare write: %v", err)
+	}
+	if writePreview.Ready || writePreview.ScopeDeclared || len(writePreview.Blockers) == 0 {
+		t.Fatalf("write preview should be blocked: %+v", writePreview)
+	}
+}
+
+func TestPrepareRedactsSensitiveParameters(t *testing.T) {
+	service, _ := testService(t, Options{})
+	if _, err := service.Connect(Connector{
+		ID: "http", Name: "HTTP", Kind: KindHTTP, BaseURL: "https://example.com",
+		AuthType: AuthNone, Scopes: []string{ScopeRead},
+	}, "owner@example.com"); err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	preview, err := service.Prepare("http", "http.get", map[string]string{"path": "/get", "api_token": "should-not-appear"})
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	if preview.Params["api_token"] != "[redacted]" {
+		t.Fatalf("params = %v", preview.Params)
+	}
+	if !containsString(preview.Redacted, "api_token") {
+		t.Fatalf("redacted = %v", preview.Redacted)
+	}
+	if strings.Contains(preview.Digest, "should-not-appear") {
+		t.Fatal("the digest leaked a parameter value")
+	}
+}
+
+func TestReceiptsAreSignedAndTamperEvident(t *testing.T) {
+	fake := newFakeGitHub(t)
+	service, _ := testService(t, Options{})
+	connectGitHub(t, service, fake.server.URL, AuthNone, ScopeRead)
+	_, receipt, err := service.Execute(context.Background(), "github", "repo.get",
+		map[string]string{"owner": "acme", "repo": "demo"}, "sign-1", "owner@example.com")
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if receipt.Signature == "" || receipt.SignatureAlgorithm != "HMAC-SHA256" || receipt.SignerKeyID == "" {
+		t.Fatalf("receipt is not signed: %+v", receipt)
+	}
+	stored, verified, reason, err := service.VerifyReceiptByID(receipt.ID)
+	if err != nil || !verified {
+		t.Fatalf("stored receipt did not verify: %v %s", err, reason)
+	}
+	if stored.ID != receipt.ID {
+		t.Fatalf("verified receipt = %+v", stored)
+	}
+
+	forged := receipt
+	forged.HTTPStatus = 500
+	if verified, _ := service.VerifyReceipt(forged); verified {
+		t.Fatal("a changed HTTP status still verified")
+	}
+	forged = receipt
+	forged.Evidence = append(append([]string(nil), receipt.Evidence...), "forged evidence")
+	if verified, _ := service.VerifyReceipt(forged); verified {
+		t.Fatal("added evidence still verified")
+	}
+	forged = receipt
+	forged.Signature = ""
+	if verified, _ := service.VerifyReceipt(forged); verified {
+		t.Fatal("an unsigned receipt verified")
+	}
+}
+
+func TestProviderFailureIsAFailedReceipt(t *testing.T) {
+	fake := newFakeGitHub(t)
+	fake.fail.Store(true)
+	service, _ := testService(t, Options{})
+	connectGitHub(t, service, fake.server.URL, AuthNone, ScopeRead)
+	_, receipt, err := service.Execute(context.Background(), "github", "repo.get",
+		map[string]string{"owner": "acme", "repo": "demo"}, "fail-1", "owner@example.com")
+	if err == nil {
+		t.Fatal("expected the provider failure to be reported")
+	}
+	if receipt.Status != ExecFailed || receipt.HTTPStatus != http.StatusBadGateway {
+		t.Fatalf("receipt = %+v, want FAILED with the provider status", receipt)
+	}
+	if receipt.Error == "" {
+		t.Fatal("failed receipt has no provider error")
+	}
+}
+
+func TestRateLimitedReceiptIsRejected(t *testing.T) {
+	fake := newFakeGitHub(t)
+	service, _ := testService(t, Options{ReadLimit: 1, Window: time.Minute})
+	connectGitHub(t, service, fake.server.URL, AuthNone, ScopeRead)
+	if _, _, err := service.Execute(context.Background(), "github", "repo.get",
+		map[string]string{"owner": "acme", "repo": "demo"}, "", "owner@example.com"); err != nil {
+		t.Fatalf("first read: %v", err)
+	}
+	_, receipt, err := service.Execute(context.Background(), "github", "repo.get",
+		map[string]string{"owner": "acme", "repo": "demo"}, "", "owner@example.com")
+	if !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("second read = %v", err)
+	}
+	if receipt.Status != ExecRejected || receipt.Outcome != OutcomeBlocked {
+		t.Fatalf("rate-limited receipt = %+v", receipt)
+	}
+	if verified, reason := service.VerifyReceipt(receipt); !verified {
+		t.Fatalf("rejection receipt did not verify: %s", reason)
+	}
+}
+
+func TestIdempotencyKeyIsBoundToTheOperation(t *testing.T) {
+	fake := newFakeGitHub(t)
+	service, _ := testService(t, Options{})
+	connectGitHub(t, service, fake.server.URL, AuthNone, ScopeRead)
+
+	if _, _, err := service.Execute(context.Background(), "github", "repo.get",
+		map[string]string{"owner": "acme", "repo": "demo"}, "shared-key", "owner@example.com"); err != nil {
+		t.Fatalf("first read: %v", err)
+	}
+	_, _, err := service.Execute(context.Background(), "github", "issues.list",
+		map[string]string{"owner": "acme", "repo": "demo"}, "shared-key", "owner@example.com")
+	if !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("reused key for another action = %v, want ErrInvalidRequest", err)
+	}
+	if fake.reads.Load() != 1 {
+		t.Fatalf("the second action reached the provider: %d reads", fake.reads.Load())
+	}
+	if actions, _ := service.Actions(); len(actions) != 1 {
+		t.Fatalf("a rejected replay recorded an action: %+v", actions)
+	}
+}
+
+func TestReplayingAPendingActionKeepsAskingForApproval(t *testing.T) {
+	fake := newFakeGitHub(t)
+	service, _ := testService(t, Options{})
+	connectGitHub(t, service, fake.server.URL, AuthBearer, ScopeRead, ScopeWrite)
+	if _, err := service.SetCredential("github", testToken, "owner@example.com"); err != nil {
+		t.Fatalf("credential: %v", err)
+	}
+	params := map[string]string{"owner": "acme", "repo": "demo", "title": "Pending replay"}
+	first, _, err := service.Execute(context.Background(), "github", "issue.create", params, "pending-key", "analyst@example.com")
+	if !errors.Is(err, ErrApprovalRequired) {
+		t.Fatalf("first request = %v", err)
+	}
+	again, receipt, err := service.Execute(context.Background(), "github", "issue.create", params, "pending-key", "analyst@example.com")
+	if !errors.Is(err, ErrApprovalRequired) {
+		t.Fatalf("replay = %v, want ErrApprovalRequired", err)
+	}
+	if again.ID != first.ID {
+		t.Fatalf("replay created a new action: %s vs %s", again.ID, first.ID)
+	}
+	if receipt.ID != "" {
+		t.Fatalf("pending replay claimed a receipt: %+v", receipt)
+	}
+	if actions, _ := service.Actions(); len(actions) != 1 {
+		t.Fatalf("replay recorded %d actions", len(actions))
+	}
+	if fake.writes.Load() != 0 {
+		t.Fatal("a pending replay reached the provider")
+	}
+}
+
+func containsString(items []string, want string) bool {
+	for _, item := range items {
+		if item == want {
+			return true
+		}
+	}
+	return false
 }
 
 func ExampleService() {

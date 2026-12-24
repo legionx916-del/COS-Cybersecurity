@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"time"
 
 	"COS-Cybersecurity/runtime/toolfabric"
 )
@@ -17,6 +18,9 @@ func (s *server) registerIntegrations(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/workspaces/{ws}/integrations/{id}/credentials", s.handleIntegrationCredential)
 	mux.HandleFunc("DELETE /v1/workspaces/{ws}/integrations/{id}/credentials", s.handleIntegrationRevoke)
 	mux.HandleFunc("POST /v1/workspaces/{ws}/integrations/{id}/test", s.handleIntegrationTest)
+	mux.HandleFunc("POST /v1/workspaces/{ws}/integrations/{id}/negotiate", s.handleIntegrationNegotiate)
+	mux.HandleFunc("POST /v1/workspaces/{ws}/integrations/prepare", s.handleIntegrationPrepare)
+	mux.HandleFunc("GET /v1/workspaces/{ws}/integrations/receipts/{id}/verify", s.handleIntegrationVerify)
 	mux.HandleFunc("POST /v1/workspaces/{ws}/integrations/actions", s.handleIntegrationAction)
 	mux.HandleFunc("POST /v1/workspaces/{ws}/integrations/actions/{id}/approve", s.handleIntegrationApprove)
 	mux.HandleFunc("POST /v1/workspaces/{ws}/integrations/actions/{id}/reject", s.handleIntegrationReject)
@@ -101,8 +105,11 @@ func (s *server) handleIntegrations(w http.ResponseWriter, r *http.Request) {
 		"policy": map[string]any{
 			"read":         "runs immediately",
 			"sensitive":    "requires explicit approval before execution",
-			"secrets":      "stored encrypted per workspace; never returned by the API or included in receipts",
+			"secrets":      "user-supplied; stored encrypted per workspace; never returned by the API or included in receipts",
 			"external_run": "no autonomous external execution without approval",
+			"negotiation":  "an adapter's operations are negotiated against the declared scopes before activation",
+			"prepare":      "describes the request without contacting the provider",
+			"receipts":     "signed per workspace; SUCCEEDED, FAILED, REJECTED, PENDING_APPROVAL or UNKNOWN",
 		},
 	})
 }
@@ -151,6 +158,66 @@ func (s *server) handleConnectIntegration(w http.ResponseWriter, r *http.Request
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"connector": connector})
+}
+
+func (s *server) handleIntegrationNegotiate(w http.ResponseWriter, r *http.Request) {
+	workspace := r.PathValue("ws")
+	service, ok := s.integrationService(w, workspace)
+	if !ok {
+		return
+	}
+	connector, negotiation, err := service.Negotiate(r.PathValue("id"))
+	if err != nil {
+		writeIntegrationError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"connector": connector, "negotiation": negotiation})
+}
+
+func (s *server) handleIntegrationPrepare(w http.ResponseWriter, r *http.Request) {
+	workspace := r.PathValue("ws")
+	service, ok := s.integrationService(w, workspace)
+	if !ok {
+		return
+	}
+	var payload integrationActionRequest
+	if err := decodeJSON(r, &payload); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	if strings.TrimSpace(payload.ConnectorID) == "" || strings.TrimSpace(payload.Action) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "connector_id and action are required"})
+		return
+	}
+	preview, err := service.Prepare(payload.ConnectorID, payload.Action, payload.Params)
+	if err != nil {
+		writeIntegrationError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"preview": preview, "executed": false})
+}
+
+func (s *server) handleIntegrationVerify(w http.ResponseWriter, r *http.Request) {
+	workspace := r.PathValue("ws")
+	service, ok := s.integrationService(w, workspace)
+	if !ok {
+		return
+	}
+	receipt, valid, reason, err := service.VerifyReceiptByID(r.PathValue("id"))
+	if err != nil {
+		writeIntegrationError(w, err)
+		return
+	}
+	status := http.StatusOK
+	if !valid {
+		status = http.StatusConflict
+	}
+	writeJSON(w, status, map[string]any{
+		"receipt":    receipt,
+		"verified":   valid,
+		"reason":     reason,
+		"checked_at": time.Now().UTC(),
+	})
 }
 
 type integrationCredentialRequest struct {
@@ -231,6 +298,7 @@ func (s *server) handleIntegrationAction(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusAccepted, map[string]any{
 			"approval_required": true,
 			"action":            action,
+			"execution_status":  toolfabric.ExecPending,
 			"message":           "this action needs explicit approval before it can run",
 		})
 		return

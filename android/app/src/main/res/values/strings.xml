@@ -3,4 +3,7 @@
     <string name="app_name">ISI Legion</string>
     <!-- 10.0.2.2 reaches the host machine from the Android emulator. -->
     <string name="orchestrator_endpoint">http://10.0.2.2:8501/evaluate</string>
+    <!-- The Omnibot Buddy console. Change it in the app; this default is the
+         development console on the emulator host. -->
+    <string name="console_url">http://10.0.2.2:3003</string>
 </resources>

@@ -16,6 +16,47 @@ interface Connector {
   has_credential: boolean;
   last_checked_at?: string;
   last_error?: string;
+  adapter?: string;
+  capabilities?: string[];
+  negotiated_at?: string;
+  activated: boolean;
+  negotiation?: {
+    adapter: string;
+    declared_scopes: string[];
+    supported_scopes: string[];
+    capabilities: string[];
+    unsupported_actions?: string[];
+    blockers?: string[];
+    activated: boolean;
+    at: string;
+  };
+}
+
+interface Preview {
+  connector_id: string;
+  connector_name: string;
+  action: string;
+  class: string;
+  scope: string;
+  scope_declared: boolean;
+  capability_declared: boolean;
+  requires_approval: boolean;
+  method?: string;
+  endpoint?: string;
+  params?: Record<string, string>;
+  redacted?: string[];
+  missing_params?: string[];
+  credential_required: boolean;
+  credential_present: boolean;
+  activated: boolean;
+  circuit: string;
+  rate_limit_remaining: number;
+  timeout_ms: number;
+  approval_ttl_seconds: number;
+  blockers?: string[];
+  ready: boolean;
+  digest: string;
+  prepared_at: string;
 }
 
 interface ActionSpec {
@@ -34,6 +75,8 @@ interface Action {
   class: string;
   params?: Record<string, string>;
   status: string;
+  execution_status?: string;
+  digest?: string;
   requested_by?: string;
   approved_by?: string;
   self_approved?: boolean;
@@ -51,6 +94,7 @@ interface Receipt {
   action: string;
   class: string;
   outcome: 'ok' | 'error' | 'blocked';
+  status?: 'SUCCEEDED' | 'FAILED' | 'REJECTED' | 'PENDING_APPROVAL' | 'UNKNOWN';
   http_status?: number;
   duration_ms: number;
   requested_by?: string;
@@ -58,6 +102,9 @@ interface Receipt {
   evidence?: string[];
   error?: string;
   at: string;
+  signature?: string;
+  signature_algorithm?: string;
+  signer_key_id?: string;
 }
 
 interface FabricData {
@@ -78,16 +125,34 @@ const EMPTY_CONNECTOR = {
   scopes: ['read', 'write'],
 };
 
-function outcomeTone(outcome: string) {
-  if (outcome === 'ok') return 'text-emerald-300';
-  if (outcome === 'blocked') return 'text-amber-300';
-  return 'text-red-300';
-}
-
 function statusTone(status: string) {
   if (status === 'executed') return 'text-emerald-300';
   if (status === 'pending_approval' || status === 'approved') return 'text-amber-300';
   return 'text-zinc-400';
+}
+
+// Receipts written before execution statuses existed keep their honest
+// outcome: ok -> SUCCEEDED, blocked -> REJECTED, anything else -> FAILED.
+function receiptStatus(receipt: Receipt) {
+  if (receipt.status) return receipt.status;
+  if (receipt.outcome === 'ok') return 'SUCCEEDED (legacy)';
+  if (receipt.outcome === 'blocked') return 'REJECTED (legacy)';
+  return 'FAILED (legacy)';
+}
+
+function executionTone(status?: string) {
+  switch (status) {
+    case 'SUCCEEDED':
+      return 'text-emerald-300';
+    case 'PENDING_APPROVAL':
+      return 'text-amber-300';
+    case 'REJECTED':
+      return 'text-orange-300';
+    case 'UNKNOWN':
+      return 'text-sky-300';
+    default:
+      return 'text-red-300';
+  }
 }
 
 export default function IntegrationsPanel() {
@@ -109,6 +174,7 @@ function IntegrationsBody() {
   const [selectedConnector, setSelectedConnector] = useState('');
   const [selectedAction, setSelectedAction] = useState('');
   const [params, setParams] = useState<Record<string, string>>({ owner: '', repo: '', title: '', body: '' });
+  const [preview, setPreview] = useState<Preview | null>(null);
 
   const load = useCallback(async () => {
     if (!workspace) return;
@@ -187,6 +253,64 @@ function IntegrationsBody() {
     }
   }
 
+  async function negotiate(id: string) {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await api<{ connector: Connector; negotiation: { capabilities: string[]; blockers?: string[]; activated: boolean } }>(
+        `workspaces/${workspace}/integrations/${id}/negotiate`,
+        { method: 'POST' },
+      );
+      setNotice(
+        result.negotiation.activated
+          ? `${result.connector.name} activated with ${result.negotiation.capabilities.length} negotiated operations: ${result.negotiation.capabilities.join(', ')}`
+          : `Negotiation blocked: ${result.negotiation.blockers?.join('; ') ?? 'requirements are not met'}`,
+      );
+      await load();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function previewAction() {
+    if (busy || !selectedConnector || !selectedAction) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await api<{ preview: Preview }>(`workspaces/${workspace}/integrations/prepare`, {
+        method: 'POST',
+        body: JSON.stringify({ connector_id: selectedConnector, action: selectedAction, params }),
+      });
+      setPreview(result.preview);
+      setNotice('Prepared the request for review. Nothing was sent and no action was recorded.');
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function verifyReceipt(id: string) {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await api<{ verified: boolean; reason: string }>(`workspaces/${workspace}/integrations/receipts/${id}/verify`);
+      if (result.verified) setNotice(`Receipt verified · ${result.reason}`);
+      else setError(`Receipt failed verification · ${result.reason}`);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function testConnector(id: string) {
     if (busy) return;
     setBusy(true);
@@ -207,6 +331,7 @@ function IntegrationsBody() {
     setBusy(true);
     setError(null);
     setNotice(null);
+    setPreview(null);
     try {
       const result = await api<{ action: Action; receipt?: Receipt; approval_required?: boolean; message?: string }>(
         `workspaces/${workspace}/integrations/actions`,
@@ -303,11 +428,23 @@ function IntegrationsBody() {
                         </p>
                         <p className="break-all text-[10px] text-zinc-500">
                           {connector.scopes.join(', ')} · {connector.state}
+                          {connector.activated ? ' · activated' : ' · not activated'}
                           {connector.has_credential ? ' · credential set' : ' · no credential'}
                           {connector.base_url ? ` · ${connector.base_url}` : ''}
                         </p>
+                        {connector.capabilities && connector.capabilities.length > 0 && (
+                          <p className="break-all text-[10px] text-emerald-300/70">
+                            {connector.capabilities.length} negotiated: {connector.capabilities.join(', ')}
+                          </p>
+                        )}
+                        {connector.negotiation?.blockers && connector.negotiation.blockers.length > 0 && (
+                          <p className="break-all text-[10px] text-amber-300/80">{connector.negotiation.blockers.join(' · ')}</p>
+                        )}
                       </div>
                       <div className="flex flex-wrap gap-1">
+                        <button onClick={() => void negotiate(connector.id)} disabled={busy} className="rounded border border-zinc-700 px-2 py-1 text-[10px] text-zinc-300 hover:border-emerald-500/50 hover:text-emerald-300 disabled:opacity-40">
+                          Negotiate
+                        </button>
                         <button onClick={() => void testConnector(connector.id)} disabled={busy} className="rounded border border-zinc-700 px-2 py-1 text-[10px] text-zinc-300 hover:border-zinc-500 disabled:opacity-40">
                           Test
                         </button>
@@ -351,6 +488,7 @@ function IntegrationsBody() {
                     onChange={(event) => {
                       setSelectedConnector(event.target.value);
                       setSelectedAction('');
+                      setPreview(null);
                     }}
                     className="mt-0.5 w-full rounded border border-zinc-700 bg-zinc-900 px-1.5 py-1 text-[11px] text-zinc-200"
                   >
@@ -366,7 +504,10 @@ function IntegrationsBody() {
                   Action
                   <select
                     value={selectedAction}
-                    onChange={(event) => setSelectedAction(event.target.value)}
+                    onChange={(event) => {
+                      setSelectedAction(event.target.value);
+                      setPreview(null);
+                    }}
                     className="mt-0.5 w-full rounded border border-zinc-700 bg-zinc-900 px-1.5 py-1 text-[11px] text-zinc-200"
                   >
                     <option value="">Select…</option>
@@ -383,8 +524,13 @@ function IntegrationsBody() {
                 <label key={param} className="block text-[10px] text-zinc-500">
                   {param}
                   <input
+                    name={param}
+                    aria-label={param}
                     value={params[param] ?? ''}
-                    onChange={(event) => setParams((current) => ({ ...current, [param]: event.target.value }))}
+                    onChange={(event) => {
+                      setParams((current) => ({ ...current, [param]: event.target.value }));
+                      setPreview(null);
+                    }}
                     className="mt-0.5 w-full rounded border border-zinc-700 bg-black px-2 py-1 text-[11px] text-zinc-100 outline-none focus:border-emerald-500/60"
                   />
                 </label>
@@ -395,13 +541,45 @@ function IntegrationsBody() {
                   and then executes it.
                 </p>
               )}
-              <button
-                onClick={() => void runAction()}
-                disabled={busy || !selectedConnector || !selectedAction}
-                className="rounded bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-black hover:bg-emerald-400 disabled:opacity-40"
-              >
-                {activeSpec?.class === 'read' ? 'Run read' : 'Request approval'}
-              </button>
+              {preview && (
+                <div className="space-y-1 rounded border border-zinc-700 bg-black/50 p-2 text-[10px] text-zinc-400" data-preview={preview.ready ? 'ready' : 'blocked'}>
+                  <div className="flex flex-wrap items-center justify-between gap-1">
+                    <span className="uppercase tracking-wider text-zinc-500">Prepared request</span>
+                    <span className={preview.ready ? 'text-emerald-300' : 'text-amber-300'}>{preview.ready ? 'ready' : 'blocked'}</span>
+                  </div>
+                  <p className="break-all text-zinc-300">
+                    {preview.method ?? '—'} {preview.endpoint ?? '—'}
+                  </p>
+                  <p>
+                    {preview.class} · scope {preview.scope} · {preview.requires_approval ? 'approval required' : 'runs immediately'}
+                  </p>
+                  <p>
+                    rate limit {preview.rate_limit_remaining} · circuit {preview.circuit} · timeout {preview.timeout_ms}ms · activated{' '}
+                    {preview.activated ? 'yes' : 'no'}
+                  </p>
+                  <p className="break-all">
+                    {preview.action} digest {preview.digest}
+                  </p>
+                  {preview.redacted?.length ? <p>redacted parameters: {preview.redacted.join(', ')}</p> : null}
+                  {preview.blockers?.length ? <p className="text-amber-300">{preview.blockers.join(' · ')}</p> : null}
+                </div>
+              )}
+              <div className="flex flex-wrap gap-2">
+                <button
+                  onClick={() => void previewAction()}
+                  disabled={busy || !selectedConnector || !selectedAction}
+                  className="rounded border border-zinc-600 px-3 py-1.5 text-xs font-semibold text-zinc-200 hover:border-zinc-400 disabled:opacity-40"
+                >
+                  Prepare &amp; review
+                </button>
+                <button
+                  onClick={() => void runAction()}
+                  disabled={busy || !selectedConnector || !selectedAction || (preview ? !preview.ready : false)}
+                  className="rounded bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-black hover:bg-emerald-400 disabled:opacity-40"
+                >
+                  {activeSpec?.class === 'read' ? 'Run read' : 'Request approval'}
+                </button>
+              </div>
             </div>
           </section>
 
@@ -414,14 +592,24 @@ function IntegrationsBody() {
                 {data.receipts.map((receipt) => (
                   <li key={receipt.id} className="px-3 py-2 text-[10px]">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className={outcomeTone(receipt.outcome)}>{receipt.outcome}</span>
+                      <span className={executionTone(receipt.status)}>{receiptStatus(receipt)}</span>
                       <span className="text-zinc-300">
                         {receipt.connector_id} · {receipt.action}
                       </span>
                       <span className="text-zinc-600">
                         {receipt.http_status ?? '—'} · {receipt.duration_ms}ms · {formatDate(receipt.at)}
                       </span>
+                      {receipt.signature && (
+                        <button onClick={() => void verifyReceipt(receipt.id)} disabled={busy} className="rounded border border-zinc-700 px-1.5 py-0.5 text-[9px] text-zinc-400 hover:border-emerald-500/50 hover:text-emerald-300 disabled:opacity-40">
+                          Verify signature
+                        </button>
+                      )}
                     </div>
+                    {receipt.signature && (
+                      <p className="break-all text-zinc-600">
+                        {receipt.signature_algorithm ?? 'HMAC'} · key {receipt.signer_key_id ?? '—'} · {receipt.signature.slice(0, 23)}…
+                      </p>
+                    )}
                     {receipt.requested_by && (
                       <p className="text-zinc-500">
                         requested by {receipt.requested_by}

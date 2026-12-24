@@ -129,3 +129,129 @@ than `d865bf5` so the 3D companion milestone would not be erased.
 
 This milestone is additive: assistant behaviour changes only by gaining the
 read-only `integrations.status` tool and the `integrations` planner intent.
+
+## Final console review addendum (2026-11-25)
+
+Three gaps from the review were closed additively; no existing connector,
+credential, receipt, configuration or assistant capability was removed or
+rewritten.
+
+- **Capability negotiation before activation.** `Service.Negotiate` asks the
+  adapter for its catalog, intersects it with the connector's declared scopes and
+  records `capabilities`, `negotiation` and `activated` on the connector. It
+  never contacts the provider, so it can run before a credential exists; a scope
+  change invalidates the agreement and forces fresh negotiation. `POST
+  /v1/workspaces/{ws}/integrations/{id}/negotiate` requires admin. Connectors
+  created before this milestone are negotiated lazily on first use.
+- **Prepare before execution.** `Service.Prepare` returns a preview without a
+  provider call and without recording an action or receipt: action, class, scope, negotiated capability, method, endpoint, redacted
+  parameters, missing parameters, credential need, circuit state, rate-limit
+  remaining, approval requirement, blockers and a SHA-256 digest of the exact
+  request. `POST /v1/workspaces/{ws}/integrations/prepare` records no action and
+  no receipt. `PENDING_APPROVAL` actions store the same digest.
+- **Evidence-backed statuses and signed receipts.** Every receipt now carries
+  `status` (`SUCCEEDED`, `FAILED`, `REJECTED`, `PENDING_APPROVAL`, `UNKNOWN`) next
+  to the legacy `outcome`. Provider HTTP errors are `FAILED`; timeouts and
+  transport failures with no response are `UNKNOWN`; policy blocks, rate limits
+  and rejections are `REJECTED`. Each receipt is signed with HMAC-SHA256 using a
+  per-installation key derived from the master key (never stored with the data)
+  and a public `signer_key_id`; `GET
+  /v1/workspaces/{ws}/integrations/receipts/{id}/verify` recomputes it. A changed
+  field or a different key fails verification.
+
+### Checklist with evidence
+
+| Component | Verification | Where |
+| --- | --- | --- |
+| Connector isolation | Two workspaces see no shared connectors or receipts; cross-workspace verify is 404 | `TestWorkspacesAreIsolated`, `TestToolFabricReadApprovalAndIsolation`, `TestToolFabricNegotiationPrepareAndSignedVerification` |
+| Encryption at rest | AES-256-GCM envelope, per-workspace data key wrapped by the master key; plaintext absent from disk | `TestSecretsStayOutOfAPIViewsAndFiles` |
+| API key management | Add, replace, revoke; rotation re-encrypts the fabric store | `TestRevokedCredentialStopsImmediately`, E2E setup step, `handleWorkspaceRotateKey` coverage |
+| Scope enforcement | Action scope must be declared and inside the negotiated set | `TestScopeMustBeDeclared`, `TestNegotiationLimitsOperationsToDeclaredScopes` |
+| Read operations cannot write | A read receipt on a read-only connector sends no write; write preview on it is blocked | `TestReadExecutesImmediatelyAndIsIdempotent`, `TestPrepareDescribesTheRequestWithoutRunningIt` |
+| Prepare operations | Preview shows endpoint, digest, blockers; no provider call, action or receipt | same test plus API test |
+| Execute operations | Sensitive action returns `PENDING_APPROVAL`; approve and execute need `send` | `TestSensitiveActionNeedsApprovalAndRunsOnce`, API test |
+| Idempotency | Replayed key returns the same action and receipt; provider is not called twice | `TestReadExecutesImmediatelyAndIsIdempotent`, E2E replay |
+| Rate limiting | Per-class window returns `REJECTED` with a receipt | `TestRateLimitAndCircuitBreaker`, `TestRateLimitedReceiptIsRejected` |
+| Circuit breakers | Repeated failures open the breaker; retry is rejected and recorded | `TestRateLimitAndCircuitBreaker`, `TestReceiptIsWrittenForBlockedCalls` |
+| Audit receipts | Requester, approver, connector, action, class, HTTP status, latency, evidence, error and signature | all receipt tests, E2E verify steps |
+| Rollback / preservation | Snapshot taken after this change; prior tags untouched | `scripts/isi-preserve.sh --snapshot` |
+| Integration negotiation | Capabilities discovered and limited to declared scopes before activation | `TestNegotiationLimitsOperationsToDeclaredScopes`, E2E |
+| Credential ownership | Missing user credential fails closed; no platform credential fallback exists in the fabric | `TestRevokedCredentialStopsImmediately`, `TestNegotiationLimitsOperationsToDeclaredScopes` |
+| Evidence statuses | `SUCCEEDED`, `FAILED`, `REJECTED`, `PENDING_APPROVAL`, `UNKNOWN` all produced | `TestTimeoutIsRecordedAsAFailure`, `TestProviderFailureIsAFailedReceipt`, `TestRateLimitedReceiptIsRejected`, approval tests |
+
+### End-to-end run
+
+`scripts/isi-toolfabric-e2e.sh` drives user request → planner → fabric →
+negotiation → scope validation → prepare → approval → execution → provider
+response → independent verification → signed receipt against a running
+connector. Against the live connector on `:8613` with workspace `default`:
+
+| Step | Result |
+| --- | --- |
+| Planner routing | intent `integrations`, tools `workspace.briefing,integrations.status`; no verdict because 0 of 39 model connections were ready |
+| Negotiation | adapter `omnibot-adapter/v1/github`, activated, capabilities `repo.get,issues.list`, 2 unsupported actions reported |
+| Prepare read | ready, `GET https://api.github.com/repos/octocat/Hello-World`, digest `sha256:8600fadb…` |
+| Read execution | `FAILED`, provider HTTP 403, GitHub rate-limit message recorded verbatim for the shared egress IP |
+| Idempotent replay | same receipt `rcp_492d6349ef21a8a7`, provider not called twice |
+| Receipt verification | `verified: true`, HMAC-SHA256 over the stored fields |
+| Prepare write | ready, approval required, digest `sha256:995c1458…` |
+| Request write | HTTP 202, `PENDING_APPROVAL` |
+| Approve then execute | approved by owner; execution `FAILED`, provider HTTP 401 `Bad credentials` (deliberately invalid credential) |
+| Write receipt verification | `verified: true` |
+| Rejection path | second request awaited approval, reject returned `200`, action `REJECTED` |
+| Structural checks | 18 passed, 0 failed |
+
+UI review at `/integrations`: negotiated capabilities and activation are shown per
+connector, the prepare panel renders endpoint, class, scope, approval need, rate
+limit, circuit, timeout, digest and blockers, receipts show the five-state status
+with a verify button and signer key. Desktop 1440×900 and mobile 390×844
+(`scrollWidth == clientWidth == 375`) were inspected. The only overlay is the
+Next.js dev portal badge; it is not part of the page. Legacy receipts written
+before statuses existed render as `SUCCEEDED/FAILED (legacy)` from their original
+outcome rather than being relabelled.
+
+Checks run: `go vet ./...` (exit 0), `go test ./...` (all pass),
+`npm run typecheck` (exit 0), `npm run build` (exit 0), the E2E script (exit 0).
+This addendum is not committed or pushed; `tool-fabric-v1` remains the last tag.
+
+Remaining honest limits: the GitHub read still fails on the shared IP's
+unauthenticated quota, and no real write exists anywhere because the only write
+credential is deliberately invalid. Receipt signing proves the record was not
+altered after storage; it does not prove the provider's claim is true.
+
+## Android delivery and fabric corrections (2026-11-25)
+
+The Android client was pointing only at the retired quantum `/evaluate`
+endpoint, so none of Omnibot Buddy or Tool Fabric was reachable from a phone.
+This delivery wires it without removing the existing screen.
+
+* `android/app/src/main/java/cos/OmnibotShell.kt` adds a two-tab shell. The
+  existing `FlagshipChatDashboard` remains the first tab; the second embeds the
+  Omnibot Buddy console in a WebView with cookies, DOM storage and JavaScript
+  enabled, file/content access disabled, mixed content blocked and non-HTTP(S)
+  navigation refused.
+* `MainActivity` persists the console URL in app preferences and defaults to
+  `http://10.0.2.2:3003` (the emulator host). An operator can point it at a LAN
+  address or an HTTPS deployment.
+* `android/app/src/debug/res/xml/network_security_config.xml` permits cleartext
+  only for debug builds; the release configuration still requires TLS.
+* Version is now 1.1.0 (versionCode 2).
+
+Two fabric bugs found while wiring the mobile flow were fixed:
+
+* An idempotency key is now bound to the operation that first used it. Reusing
+  it for a different action returns `400` instead of silently returning the
+  earlier action.
+* Replaying a key that belongs to a pending or approved action now returns
+  `PENDING_APPROVAL` (HTTP 202) instead of `200` with an empty receipt.
+
+Verified: `go test ./runtime/toolfabric ./cmd/isi-connector` passes (including
+`TestIdempotencyKeyIsBoundToTheOperation` and
+`TestReplayingAPendingActionKeepsAskingForApproval`); the end-to-end script was
+re-run against the rebuilt live connector; `./gradlew assembleDebug` succeeded;
+`aapt2 badging` reports package `com.isi.legion.launcher`, versionCode 2,
+versionName 1.1.0, minSdk 26, targetSdk 34, only INTERNET plus the framework's
+dynamic-receiver permission; `apksigner verify` reports the debug certificate;
+the dex contains `cos.OmnibotShellKt` and `OmnibotConsole`. The APK was **not**
+launched on a device or emulator here, and the console URL must be hosted by the
+operator. The package is debug-signed.

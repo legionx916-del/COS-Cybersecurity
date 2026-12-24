@@ -105,6 +105,10 @@ func requiredPermission(method, path string) identity.Permission {
 		switch {
 		case strings.Contains(path, "/credentials"):
 			return identity.PermAdmin
+		case strings.HasSuffix(path, "/negotiate"):
+			// Negotiation is what activates a connector, so it is a
+			// configuration change, not a read.
+			return identity.PermAdmin
 		case strings.HasSuffix(path, "/approve"), strings.HasSuffix(path, "/execute"), strings.HasSuffix(path, "/reject"):
 			return identity.PermSend
 		case method == http.MethodPost && strings.HasSuffix(path, "/integrations"):
