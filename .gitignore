@@ -9,3 +9,9 @@ __pycache__/
 
 # No Python — real COS is Go
 *.py
+
+# local dev server artifacts
+.devserver.pid
+.devserver.log
+node_modules/
+tsconfig.tsbuildinfo

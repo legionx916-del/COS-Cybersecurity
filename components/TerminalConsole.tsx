@@ -80,7 +80,24 @@ export default function TerminalConsole() {
             <span className="text-orange-400 font-bold">{quantumToken}</span>
           </div>
         </div>
-        <div className="text-cyan-500 font-bold">TARGET: GOOGLE_WILLOW_CHIP</div>
+        <div className="flex items-center gap-4">
+          <span className="text-cyan-500 font-bold">TARGET: GOOGLE_WILLOW_CHIP</span>
+          <a
+            href="/builders"
+            style={{
+              border: '1px solid #155e75',
+              color: '#67e8f9',
+              padding: '6px 10px',
+              borderRadius: 4,
+              fontSize: 11,
+              letterSpacing: '0.08em',
+              textDecoration: 'none',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            ALL BUILDERS →
+          </a>
+        </div>
       </div>
 
       <div className="flex-1 overflow-y-auto border border-zinc-900 bg-zinc-950/40 p-4 space-y-3 rounded mb-4">
