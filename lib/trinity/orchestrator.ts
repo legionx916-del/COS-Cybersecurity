@@ -15,7 +15,7 @@ import type { AgentRun, KernelOutcome, Pattern, Proposal, RunRecord } from './ty
  * execution that skips the kernel.
  */
 
-function choosePattern(message: string): { pattern: Pattern; reason: string } {
+export function choosePattern(message: string): { pattern: Pattern; reason: string } {
   const text = message.toLowerCase().trim();
 
   // Open, comparative questions go to the swarm: several lenses, measured agreement.

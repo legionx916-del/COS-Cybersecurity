@@ -33,6 +33,9 @@ export default function SiteNav() {
           <Link href="/tesseract" className={pathname === '/tesseract' ? 'navlink active' : 'navlink'}>
             05 · Legion Tesseract
           </Link>
+          <Link href="/cos/control" className={pathname === '/cos/control' ? 'navlink active' : 'navlink'}>
+            06 · Control Plane
+          </Link>
         </nav>
 
         <div className="status">
