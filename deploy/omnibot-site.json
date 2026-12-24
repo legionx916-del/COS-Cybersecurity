@@ -1,0 +1,9 @@
+{
+  "siteId": "9bbbbf30-24f3-499a-872b-3f424dcd4097",
+  "name": "ISI Legion",
+  "previewUrl": "https://isi-legion-dvcqaa-preview.freebuff.site",
+  "productionUrl": "https://isi-legion-dvcqaa.freebuff.site",
+  "customDomain": "omnibotbuddy.tech",
+  "manifestPath": "freebuff-sites-build/manifest.json",
+  "notes": "Next.js app via OpenNext. The Legion Python runtime (legion_runtime) is a separate process and does not run on Workers; the tesseract page shows a disconnected state unless NEXT_PUBLIC_LEGION_WS_URL points at a reachable runtime."
+}

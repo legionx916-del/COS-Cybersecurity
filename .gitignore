@@ -21,3 +21,6 @@ android/keystore.jks
 # legion_runtime is Python on purpose: the sandbox fabric is a separate service
 !legion_runtime/
 !legion_runtime/**/*.py
+/freebuff-sites-build/
+/.open-next/
+/.wrangler/
