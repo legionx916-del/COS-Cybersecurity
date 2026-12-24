@@ -1,47 +1,28 @@
 import { NextResponse } from 'next/server';
-import { createConnection } from 'net';
 
-function transmitToQuantumBridge(message: string): Promise<string> {
-    return new Promise((resolve, reject) => {
-        const client = createConnection('/tmp/cos_runtime.sock', () => {
-            client.write(`QUANTUM_INGRESS:${message}`);
-        });
-
-        client.on('data', (data) => {
-            resolve(data.toString().trim());
-            client.end();
-        });
-
-        client.on('error', (err) => {
-            reject(err);
-        });
-    });
-}
-
+// The original implementation opened a Unix domain socket to a local COS runtime
+// (net.createConnection('/tmp/cos_runtime.sock')). That is Node-only and cannot run
+// on an edge deployment, so this route now reports the bridge as unavailable instead
+// of pretending a quantum link exists.
 export async function POST(request: Request) {
-    try {
-        const body = await request.json();
-        const rawPrompt = body.raw_prompt || '';
+  let promptLength = 0;
+  try {
+    const body = await request.json();
+    if (typeof body?.raw_prompt === 'string') promptLength = body.raw_prompt.length;
+  } catch {
+    // Malformed JSON is treated as an empty prompt.
+  }
 
-        const bridgeResponse = await transmitToQuantumBridge(rawPrompt);
-
-        const parts = bridgeResponse.split('|');
-        const statusSegment = parts[0]?.trim() || 'SUCCESS: QUANTUM_CLEAR';
-        const telemetrySegment = parts[1]?.trim() || 'QUBITS: 0';
-        const payloadSegment = parts[2]?.trim() || '';
-
-        return NextResponse.json({
-            status: 'QUANTUM_LINK_ACTIVE',
-            payload: statusSegment,
-            telemetry: telemetrySegment,
-            quantum_token: payloadSegment
-        });
-    } catch (error: any) {
-        return NextResponse.json({
-            status: 'QUANTUM_LINK_DISCONNECTED',
-            payload: 'WILLOW_CORE_NOT_RESPONDING',
-            telemetry: 'QUBITS: OFFLINE',
-            quantum_token: ''
-        }, { status: 500 });
-    }
+  return NextResponse.json(
+    {
+      status: 'QUANTUM_LINK_DISCONNECTED',
+      payload: 'COS_RUNTIME_BRIDGE_UNAVAILABLE',
+      telemetry: 'QUBITS: OFFLINE',
+      quantum_token: '',
+      message:
+        'No local COS runtime socket is configured for this deployment. Run the console on a host with the runtime bridge listening, or treat this endpoint as offline.',
+      received_prompt_length: promptLength,
+    },
+    { status: 503 },
+  );
 }
