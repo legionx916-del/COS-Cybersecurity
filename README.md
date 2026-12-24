@@ -84,6 +84,7 @@ cd quantum && cargo test --workspace
 
 ## Security notes
 
+- The Go encryption plane (`src/encryption/`) encrypts data with AES-256-GCM. It reads the key from the `KEY_GITHUB_PUSH` environment variable; never commit that value.
 - Provider keys are AES-256-GCM encrypted at rest (`keyvault/`); never commit them.
 - `/setkey` requires the admin token in `keyvault/.admin_token` (`Authorization: Bearer …`).
 - Every firewall check, block and quorum flag is appended to `ledger/trace.log`.
